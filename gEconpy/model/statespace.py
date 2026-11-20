@@ -1705,6 +1705,26 @@ class DSGEStateSpace(PyMCStateSpace):
             autocov_0 = Sigma
         return pt.set_subtensor(autocov[0], autocov_0)
 
+    def _observable_moments(self, n_lags: int) -> pt.TensorVariable:
+        """
+        Stack the observed series' stationary mean, covariance lower triangle, and autocovariances to ``n_lags``.
+
+        At second order the mean is that of the pruned system, which ``initial_state`` already holds.
+        """
+        mean = self.ssm["obs_intercept"] + self.ssm["design"] @ self.ssm["initial_state"]
+        autocov = self._autocovariances(
+            T=self.ssm["transition"],
+            Z=self.ssm["design"],
+            R=self.ssm["selection"],
+            H=self.ssm["obs_cov"],
+            Q=self.ssm["state_cov"],
+            n_lags=n_lags,
+            lag_step=1,
+            observed=True,
+        )
+        rows, columns = np.tril_indices(self.k_endog)
+        return pt.concatenate([mean, autocov[0][rows, columns], autocov[1:].ravel()])
+
     def sample_autocorrelation_matrices(
         self,
         idata: xr.DataTree | xr.Dataset,

@@ -1781,6 +1781,30 @@ def test_second_order_observed_autocorrelations_are_those_of_the_pruned_moments(
     assert_allclose(sampled.values, expected, rtol=1e-6)
 
 
+def test_second_order_observable_moments_are_those_of_the_pruned_moments(two_shock_order_2_unjittered_statespace):
+    ss_mod = two_shock_order_2_unjittered_statespace
+    ss_mod.configure(**TWO_SHOCK_EXACT_CONFIGURATION)
+    values = _two_shock_exact_values()
+    n_lags = 2
+    _, dr_names, mean, autocovariances = _two_shock_pruned_moments(n_lags=n_lags + 1)
+
+    observed = [dr_names.index(name) for name in ["Y", "C"]]
+    autocovariances = autocovariances[:, observed][:, :, observed]
+    autocovariances[0] += (
+        np.diag([TWO_SHOCK_ERROR_SIGMAS["error_sigma_Y"], TWO_SHOCK_ERROR_SIGMAS["error_sigma_C"]]) ** 2
+    )
+    inputs = [ss_mod._name_to_variable[name] for name in ss_mod.param_names]
+    moments, obs_intercept = pytensor.function(
+        inputs, [ss_mod._observable_moments(n_lags=n_lags), ss_mod.ssm["obs_intercept"]], on_unused_input="ignore"
+    )(*[values[name] for name in ss_mod.param_names])
+
+    rows, columns = np.tril_indices(2)
+    expected = np.concatenate(
+        [obs_intercept + mean[observed], autocovariances[0][rows, columns], autocovariances[1:].ravel()]
+    )
+    assert_allclose(moments, expected, rtol=1e-6)
+
+
 def test_second_order_likelihood_of_a_linear_model_is_the_first_order_likelihood():
     """
     A linear model has no second-order terms, so its second-order state parts stay at zero.
