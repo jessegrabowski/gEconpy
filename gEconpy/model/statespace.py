@@ -1725,6 +1725,31 @@ class DSGEStateSpace(PyMCStateSpace):
         rows, columns = np.tril_indices(self.k_endog)
         return pt.concatenate([mean, autocov[0][rows, columns], autocov[1:].ravel()])
 
+    def _parameter_jacobian(self, output: pt.TensorVariable) -> tuple[pt.TensorVariable, list[str]]:
+        """
+        Differentiate a vector ``output`` by every free parameter, returning one column per parameter and its label.
+
+        A full shock covariance contributes one column per entry of its lower triangle, the sum of the derivatives
+        by the two symmetric entries, because the statespace only ever reads it as a symmetric matrix.
+        """
+        variables = [self._name_to_variable[name] for name in self.param_names]
+        jacobians = pt.jacobian(output, variables, disconnected_inputs="ignore")
+
+        columns, labels = [], []
+        for name, jacobian in zip(self.param_names, jacobians, strict=True):
+            if jacobian.ndim == 1:
+                columns.append(jacobian[:, None])
+                labels.append(name)
+                continue
+
+            shock_names = [shock.base_name for shock in self.shocks]
+            rows, cols = np.tril_indices(len(shock_names))
+            off_diagonal = (rows != cols).astype(floatX)
+            columns.append(jacobian[:, rows, cols] + off_diagonal * jacobian[:, cols, rows])
+            labels.extend(f"{name}[{shock_names[i]}, {shock_names[j]}]" for i, j in zip(rows, cols, strict=True))
+
+        return pt.concatenate(columns, axis=1), labels
+
     def sample_autocorrelation_matrices(
         self,
         idata: xr.DataTree | xr.Dataset,

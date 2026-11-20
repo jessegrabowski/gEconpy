@@ -1805,6 +1805,52 @@ def test_second_order_observable_moments_are_those_of_the_pruned_moments(two_sho
     assert_allclose(moments, expected, rtol=1e-6)
 
 
+def _symmetric_perturbations(ss_mod, values, step):
+    """Yield each Jacobian column's label with the parameter values moved by ``+step`` and ``-step`` along it."""
+    shock_names = [shock.base_name for shock in ss_mod.shocks]
+    for name in ss_mod.param_names:
+        value = np.asarray(values[name], dtype=float)
+        if value.ndim == 0:
+            yield name, values | {name: value + step}, values | {name: value - step}
+            continue
+        for i, j in zip(*np.tril_indices(len(shock_names)), strict=True):
+            direction = np.zeros_like(value)
+            direction[i, j] = direction[j, i] = 1.0
+            label = f"{name}[{shock_names[i]}, {shock_names[j]}]"
+            yield label, values | {name: value + step * direction}, values | {name: value - step * direction}
+
+
+@pytest.mark.parametrize("order", [1, 2], ids=["order_1", "order_2"])
+def test_observable_moment_jacobian_matches_finite_differences(
+    order, autocorrelation_setup, two_shock_order_2_unjittered_statespace
+):
+    if order == 1:
+        ss_mod, posterior = autocorrelation_setup
+        values = {name: float(posterior[name].isel(chain=0, draw=0)) for name in ss_mod.param_names}
+    else:
+        ss_mod = two_shock_order_2_unjittered_statespace
+        ss_mod.configure(**TWO_SHOCK_EXACT_CONFIGURATION)
+        values = _two_shock_exact_values()
+
+    moments = ss_mod._observable_moments(n_lags=2)
+    jacobian, labels = ss_mod._parameter_jacobian(moments)
+    inputs = [ss_mod._name_to_variable[name] for name in ss_mod.param_names]
+    moments_and_jacobian = pytensor.function(inputs, [moments, jacobian], on_unused_input="ignore")
+
+    def evaluate(point):
+        return moments_and_jacobian(*[point[name] for name in ss_mod.param_names])
+
+    _, analytic = evaluate(values)
+    step = 1e-7
+    finite_difference = {
+        label: (evaluate(up)[0] - evaluate(down)[0]) / (2 * step)
+        for label, up, down in _symmetric_perturbations(ss_mod, values, step)
+    }
+
+    assert list(finite_difference) == labels
+    assert_allclose(analytic, np.column_stack(list(finite_difference.values())), rtol=1e-4, atol=1e-7)
+
+
 def test_second_order_likelihood_of_a_linear_model_is_the_first_order_likelihood():
     """
     A linear model has no second-order terms, so its second-order state parts stay at zero.
