@@ -1665,6 +1665,46 @@ class DSGEStateSpace(PyMCStateSpace):
             progressbar=False,
         )["steady_state"].rename({STEADY_STATE_DIM: variable_dim})
 
+    def _autocovariances(
+        self,
+        T: pt.TensorVariable,
+        Z: pt.TensorVariable,
+        R: pt.TensorVariable,
+        H: pt.TensorVariable,
+        Q: pt.TensorVariable,
+        n_lags: int,
+        lag_step: int,
+        observed: bool,
+    ) -> pt.TensorVariable:
+        """
+        Stationary autocovariances at lags ``0, lag_step, ..., n_lags * lag_step``, stacked on the leading axis.
+
+        With ``observed``, they are the autocovariances of the observed series, with measurement error in the lag-0
+        term. Otherwise they are those of the latent states.
+        """
+        Sigma = pt.linalg.solve_discrete_lyapunov(T, R @ Q @ R.T)
+        if self._stationary_covariance_is_positive_definite:
+            Sigma = assume(Sigma, positive_definite=True)
+
+        T_step = pt.linalg.matrix_power(T, lag_step)
+        eye = pt.eye(T.shape[0])
+        powers = pytensor.scan(
+            lambda prev, mat: prev @ mat,
+            outputs_info=eye,
+            non_sequences=[T_step],
+            n_steps=n_lags,
+            return_updates=False,
+        )
+        T_powers = pt.concatenate([eye[None], powers], axis=0)
+
+        if observed:
+            autocov = (Z @ (T_powers @ Sigma)) @ Z.T
+            autocov_0 = Z @ Sigma @ Z.T + H
+        else:
+            autocov = T_powers @ Sigma
+            autocov_0 = Sigma
+        return pt.set_subtensor(autocov[0], autocov_0)
+
     def sample_autocorrelation_matrices(
         self,
         idata: xr.DataTree | xr.Dataset,
@@ -1744,31 +1784,11 @@ class DSGEStateSpace(PyMCStateSpace):
         with pm.Model(coords=coords) as acf_model:
             dummy_graph.build_dummy_graph(self, coords=self.coords, dims=param_dims)
             _, _, _, _, T, Z, R, H, Q = self.unpack_statespace()
-
-            Sigma = pt.linalg.solve_discrete_lyapunov(T, R @ Q @ R.T)
-            if self._stationary_covariance_is_positive_definite:
-                Sigma = assume(Sigma, positive_definite=True)
-
-            T_step = pt.linalg.matrix_power(T, lag_step)
-            eye = pt.eye(T.shape[0])
-            powers = pytensor.scan(
-                lambda prev, mat: prev @ mat,
-                outputs_info=eye,
-                non_sequences=[T_step],
-                n_steps=n_lags,
-                return_updates=False,
+            autocov = self._autocovariances(
+                T=T, Z=Z, R=R, H=H, Q=Q, n_lags=n_lags, lag_step=lag_step, observed=observed
             )
-            T_powers = pt.concatenate([eye[None], powers], axis=0)
 
-            if observed:
-                autocov = (Z @ (T_powers @ Sigma)) @ Z.T
-                autocov_0 = Z @ Sigma @ Z.T + H
-            else:
-                autocov = T_powers @ Sigma
-                autocov_0 = Sigma
-            autocov = pt.set_subtensor(autocov[0], autocov_0)
-
-            std = pt.sqrt(pt.diag(autocov_0))
+            std = pt.sqrt(pt.diag(autocov[0]))
             autocorr = autocov / pt.outer(std, std)[None]
             pm.Deterministic(name, autocorr, dims=("lag", state_dim, aux_dim))
 
