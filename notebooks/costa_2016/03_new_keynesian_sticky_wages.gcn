@@ -1,0 +1,167 @@
+tryreduce
+{
+    U[], TC[], Div[];
+};
+
+block STEADY_STATE
+{
+    identities
+    {
+        A[ss] = A_bar;
+        pi[ss] = 1;
+        pi_W[ss] = 1;
+        R_B[ss] = 1 / beta;
+        R[ss] = 1 / beta - (1 - delta);
+        MC[ss] = (psi - 1) / psi;
+        W[ss] = (1 - alpha) * MC[ss] ^ (1 / (1 - alpha)) * (alpha / R[ss]) ^ (alpha / (1 - alpha));
+        Y[ss] = (R[ss] / (R[ss] - delta * alpha * MC[ss])) ^ (sigma / (sigma + phi))
+            * ((psi_W - 1) / psi_W * W[ss] ^ (1 + phi) * ((1 - alpha) * MC[ss]) ^ (-phi)) ^ (1 / (sigma + phi));
+        K[ss] = alpha * MC[ss] * Y[ss] / R[ss];
+        L[ss] = (1 - alpha) * MC[ss] * Y[ss] / W[ss];
+        I[ss] = delta * K[ss];
+        C[ss] = Y[ss] - I[ss];
+        lambda[ss] = C[ss] ^ (-sigma);
+    };
+};
+
+block HOUSEHOLD
+{
+    definitions
+    {
+        u[] = C[] ^ (1 - sigma) / (1 - sigma) - L[] ^ (1 + phi) / (1 + phi);
+    };
+
+    controls
+    {
+        C[], K[], B[];
+    };
+
+    objective
+    {
+        U[] = u[] + beta * E[][U[1]];
+    };
+
+    constraints
+    {
+        @exclude
+        C[] + K[] - (1 - delta) * K[-1] + B[] / R_B[] = W[] * L[] + R[] * K[-1] + B[-1] / pi[] + Div[] : lambda[];
+    };
+
+    identities
+    {
+        K[] = (1 - delta) * K[-1] + I[];
+    };
+
+    calibration
+    {
+        sigma = 2;
+        phi = 1.5;
+        beta = 0.985;
+        delta = 0.025;
+    };
+};
+
+block WAGE_SETTING
+{
+    identities
+    {
+        log(pi_W[]) = beta * E[][log(pi_W[1])]
+            + (1 - theta_W) * (1 - beta * theta_W) / (theta_W * (1 + psi_W * phi))
+            * (phi * log(L[] / L[ss]) - log(lambda[] / lambda[ss]) - log(W[] / W[ss]));
+        pi_W[] = W[] / W[-1] * pi[];
+    };
+
+    calibration
+    {
+        psi_W = 21;
+        theta_W = 0.75;
+    };
+};
+
+block WHOLESALE_FIRM
+{
+    controls
+    {
+        K[-1], L[];
+    };
+
+    objective
+    {
+        @minimize
+        TC[] = W[] * L[] + R[] * K[-1];
+    };
+
+    constraints
+    {
+        Y[] = A[] * K[-1] ^ alpha * L[] ^ (1 - alpha) : MC[];
+    };
+
+    identities
+    {
+        Div[] = Y[] - W[] * L[] - R[] * K[-1];
+    };
+
+    calibration
+    {
+        alpha = 0.35;
+    };
+};
+
+block PRICE_SETTING
+{
+    identities
+    {
+        log(pi[]) = beta * E[][log(pi[1])] + (1 - theta) * (1 - beta * theta) / theta * log(MC[] / MC[ss]);
+    };
+
+    calibration
+    {
+        psi = 8;
+        theta = 0.75;
+    };
+};
+
+block MONETARY_POLICY
+{
+    identities
+    {
+        log(R_B[] / R_B[ss]) = gamma_R * log(R_B[-1] / R_B[ss])
+            + (1 - gamma_R) * (gamma_pi * log(pi[] / pi[ss]) + gamma_Y * log(Y[] / Y[ss]));
+    };
+
+    calibration
+    {
+        gamma_R = 0.79;
+        gamma_pi = 2.43;
+        gamma_Y = 0.16;
+    };
+};
+
+block TECHNOLOGY
+{
+    identities
+    {
+        log(A[]) = (1 - rho_A) * log(A_bar) + rho_A * log(A[-1]) + epsilon_A[];
+    };
+
+    shocks
+    {
+        epsilon_A[] ~ Normal(mu=0, sigma=sigma_A);
+    };
+
+    calibration
+    {
+        A_bar = 1;
+        rho_A = 0.95;
+        sigma_A = 0.01;
+    };
+};
+
+block EQUILIBRIUM
+{
+    identities
+    {
+        Y[] = C[] + I[];
+        B[] = 0;
+    };
+};

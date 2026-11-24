@@ -1,0 +1,332 @@
+tryreduce
+{
+    U_R[], U_NR[], TC[], Div[];
+};
+
+block STEADY_STATE
+{
+    definitions
+    {
+        k_y[ss] = alpha_1 * MC[ss] / R[ss];
+        kg_y[ss] = s_IG / delta_G;
+        m[ss] = A_bar * k_y[ss] ^ alpha_1 * kg_y[ss] ^ alpha_3;
+        c_NR[ss] = ((1 - tau_l_bar) * alpha_2 * MC[ss] + s_TRANS) / (1 + tau_c_bar);
+        c_R[ss] = ((1 - tau_l_bar) * alpha_2 * MC[ss] + s_TRANS
+            + ((1 - tau_k_bar) * alpha_1 * MC[ss] + tau_k_bar * delta * k_y[ss]
+               + 1 - (alpha_1 + alpha_2) * MC[ss] + s_B * (1 - beta)) / omega_R) / (1 + tau_c_bar)
+            - delta * k_y[ss] / omega_R;
+        habit[ss] = (1 - phi_c * beta) * (1 - phi_c) ^ (-sigma);
+        kappa[ss] = (psi_W - 1) / psi_W * (1 - tau_l_bar) * alpha_2 * MC[ss] * habit[ss] / (1 + tau_c_bar)
+            * (omega_R * c_R[ss] ^ (-sigma) + (1 - omega_R) * c_NR[ss] ^ (-sigma));
+    };
+
+    identities
+    {
+        A[ss] = A_bar;
+        pi[ss] = 1;
+        pi_W[ss] = 1;
+        U[ss] = 1;
+        q[ss] = 1;
+        tau_c[ss] = tau_c_bar;
+        tau_l[ss] = tau_l_bar;
+        tau_k[ss] = tau_k_bar;
+        S_G[ss] = 1;
+        S_IG[ss] = 1;
+        S_TRANS[ss] = 1;
+        S_tau_c[ss] = 1;
+        S_tau_l[ss] = 1;
+        S_tau_k[ss] = 1;
+        S_m[ss] = 1;
+        R_B[ss] = 1 / beta;
+        R[ss] = ((1 + tau_c_bar) * (1 / beta - (1 - delta)) - tau_k_bar * delta) / (1 - tau_k_bar);
+        MC[ss] = (psi - 1) / psi;
+        Y[ss] = (kappa[ss] * m[ss] ^ ((1 + phi) / alpha_2) / Theta)
+            ^ (1 / ((1 - alpha_1 - alpha_3) * (1 + phi) / alpha_2 + sigma - 1));
+        L[ss] = (Y[ss] ^ (1 - alpha_1 - alpha_3) / m[ss]) ^ (1 / alpha_2);
+        W[ss] = alpha_2 * MC[ss] * Y[ss] / L[ss];
+        K[ss] = k_y[ss] * Y[ss];
+        K_S[ss] = K[ss];
+        I[ss] = delta * K[ss];
+        KG[ss] = kg_y[ss] * Y[ss];
+        IG[ss] = s_IG * Y[ss];
+        B[ss] = s_B * Y[ss];
+        TRANS[ss] = s_TRANS * Y[ss];
+        C_R[ss] = c_R[ss] * Y[ss];
+        C_NR[ss] = c_NR[ss] * Y[ss];
+        C[ss] = omega_R * C_R[ss] + (1 - omega_R) * C_NR[ss];
+        G[ss] = Y[ss] - C[ss] - I[ss] - IG[ss];
+        T[ss] = tau_c_bar * (C[ss] + I[ss]) + tau_l_bar * W[ss] * L[ss] + tau_k_bar * (R[ss] - delta) * K[ss];
+        lambda_R[ss] = habit[ss] * C_R[ss] ^ (-sigma) / (1 + tau_c_bar);
+        lambda_NR[ss] = habit[ss] * C_NR[ss] ^ (-sigma) / (1 + tau_c_bar);
+        lambda_W[ss] = omega_R * lambda_R[ss] + (1 - omega_R) * lambda_NR[ss];
+        Q[ss] = lambda_R[ss] * (1 + tau_c_bar);
+    };
+};
+
+block RICARDIAN_HOUSEHOLD
+{
+    definitions
+    {
+        u_R[] = (C_R[] - phi_c * C_R[-1]) ^ (1 - sigma) / (1 - sigma) - Theta * L[] ^ (1 + phi) / (1 + phi);
+    };
+
+    controls
+    {
+        C_R[], K[], I[], U[], B[];
+    };
+
+    objective
+    {
+        U_R[] = u_R[] + beta * E[][U_R[1]];
+    };
+
+    constraints
+    {
+        @exclude
+        (1 + tau_c[]) * (C_R[] + I[] / omega_R)
+            + (Psi_1 * (U[] - 1) + Psi_2 / 2 * (U[] - 1) ^ 2) * K[-1] / omega_R + B[] / (omega_R * R_B[])
+            = (1 - tau_l[]) * W[] * L[] + TRANS[]
+            + ((1 - tau_k[]) * R[] * U[] * K[-1] + tau_k[] * delta * K[-1] + Div[]) / omega_R
+            + B[-1] / (omega_R * pi[]) : lambda_R[];
+        K[] / omega_R = ((1 - delta) * K[-1] + I[] * (1 - chi / 2 * (I[] / I[-1] - 1) ^ 2)) / omega_R : Q[];
+    };
+
+    identities
+    {
+        q[] = Q[] / (lambda_R[] * (1 + tau_c[]));
+    };
+
+    calibration
+    {
+        sigma = 2;
+        phi = 1.5;
+        beta = 0.985;
+        delta = 0.025;
+        phi_c = 0.8;
+        omega_R = 0.5;
+        chi = 1;
+        Psi_1 = (1 + tau_c_bar) * (1 / beta - (1 - delta)) - tau_k_bar * delta;
+        Psi_2 = 1;
+        L[ss] = 0.581 -> Theta;
+    };
+};
+
+block NON_RICARDIAN_HOUSEHOLD
+{
+    definitions
+    {
+        u_NR[] = (C_NR[] - phi_c * C_NR[-1]) ^ (1 - sigma) / (1 - sigma) - Theta * L[] ^ (1 + phi) / (1 + phi);
+    };
+
+    controls
+    {
+        C_NR[];
+    };
+
+    objective
+    {
+        U_NR[] = u_NR[] + beta * E[][U_NR[1]];
+    };
+
+    constraints
+    {
+        (1 + tau_c[]) * C_NR[] = (1 - tau_l[]) * W[] * L[] + TRANS[] : lambda_NR[];
+    };
+};
+
+block WAGE_SETTING
+{
+    identities
+    {
+        lambda_W[] = omega_R * lambda_R[] + (1 - omega_R) * lambda_NR[];
+        log(pi_W[]) = beta * E[][log(pi_W[1])]
+            + (1 - theta_W) * (1 - beta * theta_W) / (theta_W * (1 + psi_W * phi))
+            * (phi * log(L[] / L[ss]) - log(lambda_W[] / lambda_W[ss]) - log(W[] / W[ss])
+               - log((1 - tau_l[]) / (1 - tau_l[ss])));
+        pi_W[] = W[] / W[-1] * pi[];
+    };
+
+    calibration
+    {
+        psi_W = 21;
+        theta_W = 0.75;
+    };
+};
+
+block WHOLESALE_FIRM
+{
+    controls
+    {
+        K_S[], L[];
+    };
+
+    objective
+    {
+        @minimize
+        TC[] = W[] * L[] + R[] * K_S[];
+    };
+
+    constraints
+    {
+        Y[] = A[] * K_S[] ^ alpha_1 * L[] ^ alpha_2 * KG[-1] ^ alpha_3 : MC[];
+    };
+
+    identities
+    {
+        Div[] = Y[] - W[] * L[] - R[] * K_S[];
+    };
+
+    calibration
+    {
+        alpha_1 = 0.3;
+        alpha_2 = 0.6;
+        alpha_3 = 0.05;
+    };
+};
+
+block PRICE_SETTING
+{
+    identities
+    {
+        log(pi[]) = beta * E[][log(pi[1])] + (1 - theta) * (1 - beta * theta) / theta * log(MC[] / MC[ss]);
+    };
+
+    calibration
+    {
+        psi = 8;
+        theta = 0.75;
+    };
+};
+
+block FISCAL_POLICY
+{
+    identities
+    {
+        B[] / R_B[] + T[] = B[-1] / pi[] + G[] + IG[] + TRANS[];
+        T[] = tau_c[] * (C[] + I[]) + tau_l[] * W[] * L[] + tau_k[] * (R[] * U[] - delta) * K[-1];
+        KG[] = (1 - delta_G) * KG[-1] + IG[];
+
+        log(G[] / G[ss]) = gamma_G * log(G[-1] / G[ss])
+            + (1 - gamma_G) * phi_G * log(B[-1] / Y[-1] * Y[ss] / B[ss]) + log(S_G[]);
+        log(IG[] / IG[ss]) = gamma_IG * log(IG[-1] / IG[ss])
+            + (1 - gamma_IG) * phi_IG * log(B[-1] / Y[-1] * Y[ss] / B[ss]) + log(S_IG[]);
+        log(TRANS[] / TRANS[ss]) = gamma_TRANS * log(TRANS[-1] / TRANS[ss])
+            + (1 - gamma_TRANS) * phi_TRANS * log(B[-1] / Y[-1] * Y[ss] / B[ss]) + log(S_TRANS[]);
+        log(tau_c[] / tau_c[ss]) = gamma_tau_c * log(tau_c[-1] / tau_c[ss])
+            + (1 - gamma_tau_c) * phi_tau_c * log(B[-1] / Y[-1] * Y[ss] / B[ss]) + log(S_tau_c[]);
+        log(tau_l[] / tau_l[ss]) = gamma_tau_l * log(tau_l[-1] / tau_l[ss])
+            + (1 - gamma_tau_l) * phi_tau_l * log(B[-1] / Y[-1] * Y[ss] / B[ss]) + log(S_tau_l[]);
+        log(tau_k[] / tau_k[ss]) = gamma_tau_k * log(tau_k[-1] / tau_k[ss])
+            + (1 - gamma_tau_k) * phi_tau_k * log(B[-1] / Y[-1] * Y[ss] / B[ss]) + log(S_tau_k[]);
+
+        log(S_G[]) = rho_G * log(S_G[-1]) + epsilon_G[];
+        log(S_IG[]) = rho_IG * log(S_IG[-1]) + epsilon_IG[];
+        log(S_TRANS[]) = rho_TRANS * log(S_TRANS[-1]) + epsilon_TRANS[];
+        log(S_tau_c[]) = rho_tau_c * log(S_tau_c[-1]) + epsilon_tau_c[];
+        log(S_tau_l[]) = rho_tau_l * log(S_tau_l[-1]) + epsilon_tau_l[];
+        log(S_tau_k[]) = rho_tau_k * log(S_tau_k[-1]) + epsilon_tau_k[];
+    };
+
+    shocks
+    {
+        epsilon_G[] ~ Normal(mu=0, sigma=sigma_G);
+        epsilon_IG[] ~ Normal(mu=0, sigma=sigma_IG);
+        epsilon_TRANS[] ~ Normal(mu=0, sigma=sigma_TRANS);
+        epsilon_tau_c[] ~ Normal(mu=0, sigma=sigma_tau_c);
+        epsilon_tau_l[] ~ Normal(mu=0, sigma=sigma_tau_l);
+        epsilon_tau_k[] ~ Normal(mu=0, sigma=sigma_tau_k);
+    };
+
+    calibration
+    {
+        tau_c_bar = 0.16;
+        tau_l_bar = 0.17;
+        tau_k_bar = 0.08;
+        s_B = 1;
+        s_IG = 0.02;
+        s_TRANS = 0.01;
+        delta_G = 0.025;
+
+        gamma_G = 0;
+        gamma_IG = 0.1;
+        gamma_TRANS = 0.1;
+        gamma_tau_c = 0;
+        gamma_tau_l = 0;
+        gamma_tau_k = 0;
+
+        phi_G = -0.1;
+        phi_IG = -0.1;
+        phi_TRANS = -0.1;
+        phi_tau_c = 0;
+        phi_tau_l = 0;
+        phi_tau_k = 0;
+
+        rho_G = 0.9;
+        rho_IG = 0.9;
+        rho_TRANS = 0.9;
+        rho_tau_c = 0.9;
+        rho_tau_l = 0.9;
+        rho_tau_k = 0.9;
+
+        sigma_G = 0.01;
+        sigma_IG = 0.01;
+        sigma_TRANS = 0.01;
+        sigma_tau_c = 0.01;
+        sigma_tau_l = 0.01;
+        sigma_tau_k = 0.01;
+    };
+};
+
+block MONETARY_POLICY
+{
+    identities
+    {
+        log(R_B[] / R_B[ss]) = gamma_R * log(R_B[-1] / R_B[ss])
+            + (1 - gamma_R) * (gamma_pi * log(pi[] / pi[ss]) + gamma_Y * log(Y[] / Y[ss])) + log(S_m[]);
+        log(S_m[]) = rho_m * log(S_m[-1]) + epsilon_m[];
+    };
+
+    shocks
+    {
+        epsilon_m[] ~ Normal(mu=0, sigma=sigma_m);
+    };
+
+    calibration
+    {
+        gamma_R = 0.79;
+        gamma_pi = 2.43;
+        gamma_Y = 0.16;
+        rho_m = 0.9;
+        sigma_m = 0.01;
+    };
+};
+
+block TECHNOLOGY
+{
+    identities
+    {
+        log(A[]) = (1 - rho_A) * log(A_bar) + rho_A * log(A[-1]) + epsilon_A[];
+    };
+
+    shocks
+    {
+        epsilon_A[] ~ Normal(mu=0, sigma=sigma_A);
+    };
+
+    calibration
+    {
+        A_bar = 1;
+        rho_A = 0.95;
+        sigma_A = 0.01;
+    };
+};
+
+block EQUILIBRIUM
+{
+    identities
+    {
+        C[] = omega_R * C_R[] + (1 - omega_R) * C_NR[];
+        Y[] = C[] + I[] + IG[] + G[] + (Psi_1 * (U[] - 1) + Psi_2 / 2 * (U[] - 1) ^ 2) * K[-1];
+        K_S[] = U[] * K[-1];
+    };
+};
