@@ -66,6 +66,22 @@ _GREEK_COMMANDS = (
     | {"epsilon": "\\varepsilon"}
 )
 
+# A name part spelling one of these is an accent on the stem rather than a subscript, so ``p_H_hat`` renders as
+# ``\hat{p}_{H}``. Curated rather than taken from ``sympy.printing.latex.modifier_dict``, which also maps words such
+# as ``abs``, ``avg`` and ``cal`` that a model plausibly uses as ordinary subscripts.
+_LATEX_ACCENTS = {
+    "hat": "\\hat",
+    "bar": "\\bar",
+    "tilde": "\\tilde",
+    "check": "\\check",
+    "breve": "\\breve",
+    "acute": "\\acute",
+    "grave": "\\grave",
+    "dot": "\\dot",
+    "ddot": "\\ddot",
+    "vec": "\\vec",
+}
+
 # A subscript written without braces takes one token: a single character or one command.
 _LATEX_BARE_SUBSCRIPT = re.compile(r"_(\\[A-Za-z]+|[A-Za-z0-9])$")
 
@@ -79,7 +95,8 @@ def render_latex(symbol: sp.Symbol, name_override: str | None = None) -> str:
 
     The stem becomes a greek letter when it names one, and is wrapped in ``\\text{}`` when it is longer than one
     character so a multi-letter name does not read as a product. Anything after the first underscore is a
-    subscript, and the time index joins it.
+    subscript, and the time index joins it, except a part that names an accent such as ``hat``, ``bar`` or
+    ``tilde``, which goes on the stem: ``p_H_hat`` renders as ``\hat{p}_{H,t}``.
 
     Parameters
     ----------
@@ -126,8 +143,14 @@ def render_name_latex(name: str, name_override: str | None = None, time_subscrip
     rendered_stem = _latex_stem(stem)
 
     # Every underscore separates a subscript, and each one is a name in its own right: ``epsilon_beta`` is a
-    # greek letter subscripted by another, not by the four letters ``beta``.
-    parts = [_latex_stem(part) for part in remainder.split("_") if part]
+    # greek letter subscripted by another, not by the four letters ``beta``. An accent part is taken out of the
+    # subscripts and wraps the stem instead, in the order the name writes them.
+    tail = [part for part in remainder.split("_") if part]
+    for part in tail:
+        if part in _LATEX_ACCENTS:
+            rendered_stem = f"{_LATEX_ACCENTS[part]}{{{rendered_stem}}}"
+
+    parts = [_latex_stem(part) for part in tail if part not in _LATEX_ACCENTS]
     if time_subscript:
         parts.append(time_subscript)
     return f"{rendered_stem}_{{{','.join(parts)}}}" if parts else rendered_stem

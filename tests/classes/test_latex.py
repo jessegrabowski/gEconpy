@@ -57,12 +57,27 @@ class TestStemInference:
         [
             ("epsilon_beta", r"\varepsilon_{\beta,t}"),
             ("shock_preference", r"\text{shock}_{\text{preference},t}"),
-            ("mc_hat_x", r"\text{mc}_{\text{hat},x,t}"),
+            ("mc_star_x", r"\text{mc}_{\text{star},x,t}"),
         ],
         ids=["greek_subscript", "word_subscript", "two_underscores"],
     )
     def test_each_subscript_is_rendered_by_the_same_rules_as_the_stem(self, name, expected):
         """Passing the tail through verbatim leaves a word italic and nests a second underscore."""
+        assert sp.latex(TimeAwareSymbol(name, 0)) == expected
+
+    @pytest.mark.parametrize(
+        "name, expected",
+        [
+            ("p_hat", r"\hat{p}_{t}"),
+            ("pi_tilde", r"\tilde{\pi}_{t}"),
+            ("mc_bar", r"\bar{\text{mc}}_{t}"),
+            ("p_H_hat", r"\hat{p}_{H,t}"),
+            ("x_dot_hat", r"\hat{\dot{x}}_{t}"),
+        ],
+        ids=["latin", "greek", "multi_letter", "after_a_subscript", "two_accents"],
+    )
+    def test_an_accent_part_goes_on_the_stem(self, name, expected):
+        """A subscripted ``hat`` reads as a label, where the name means the accent."""
         assert sp.latex(TimeAwareSymbol(name, 0)) == expected
 
     @pytest.mark.parametrize("name", ["omicron", "LAMBDA", "Epsilon"], ids=["no_command", "all_caps", "no_capital"])
@@ -138,8 +153,9 @@ class TestRenderNameLatex:
             ("epsilon", r"\varepsilon", r"\epsilon"),
             ("Div", r"\text{Div}", "Div"),
             ("epsilon_A", r"\varepsilon_{A}", r"\epsilon_{A}"),
+            ("A_bar", r"\bar{A}", "A_{bar}"),
         ],
-        ids=["multi_letter", "varepsilon", "capitalized_word", "greek_with_subscript"],
+        ids=["multi_letter", "varepsilon", "capitalized_word", "greek_with_subscript", "accent"],
     )
     def test_a_name_sympy_renders_differently(self, name, expected, sympy_default):
         assert sp.latex(sp.Symbol(name)) == sympy_default, "sympy changed; this case no longer discriminates"
