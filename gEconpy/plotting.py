@@ -52,7 +52,7 @@ _SOLVABILITY_META_COLS = {"failure_step", "norm_deterministic", "norm_stochastic
 
 _EIGENVALUE_PLOT_MODULUS_CUTOFF = 10
 
-_SCENARIO_LINE_STYLES = ["-", "--", "-.", ":"]
+_LINE_STYLES = ["-", "--", "-.", ":"]
 
 _REFERENCE_DEFAULTS = {"facecolors": "none", "edgecolors": "k", "s": 60, "linewidths": 1.6, "zorder": 4}
 
@@ -316,6 +316,7 @@ def plot_irf(
     n_cols: int | None = None,
     legend: bool = False,
     cmap: str | Colormap | None = None,
+    color_by: Literal["shock", "scenario"] = "shock",
     legend_kwargs: dict | None = None,
     figsize: tuple[int, int] = (14, 10),
     dpi: int = 100,
@@ -329,8 +330,8 @@ def plot_irf(
     irf : Dataset, DataArray, list, or dict
         Output of :func:`~gEconpy.model.simulate.impulse_response_function`, or one of its data variables, with
         ``time`` and ``variable`` dimensions and, when computed shock by shock, a ``shock`` dimension. Pass a list of
-        these, or a dictionary mapping scenario names to them, to overlay several scenarios. Scenarios are
-        distinguished by line style, and dictionary keys are used as the scenario names in the legend.
+        these, or a dictionary mapping scenario names to them, to overlay several scenarios. Dictionary keys are used
+        as the scenario names in the legend.
     vars_to_plot : str or list of str, optional
         Variables to plot. All variables are plotted by default.
     shocks_to_plot : str or list of str, optional
@@ -340,7 +341,10 @@ def plot_irf(
     legend : bool, optional
         If True, add a figure-level legend naming the shocks. Defaults to False.
     cmap : str or Colormap, optional
-        Colormap used for the shock lines. Defaults to the matplotlib color cycle.
+        Colormap for the dimension named by ``color_by``. Defaults to the matplotlib color cycle.
+    color_by : str, optional
+        Dimension that line color distinguishes, ``"shock"`` or ``"scenario"``. The other dimension is distinguished
+        by line style. Defaults to ``"shock"``.
     legend_kwargs : dict, optional
         Keyword arguments forwarded to :meth:`matplotlib.figure.Figure.legend`. Defaults to a legend centered above
         the panels with up to four columns.
@@ -386,6 +390,8 @@ def plot_irf(
 
         fig = plot_irf({"baseline": baseline, "rho_A = 0.99": persistent}, vars_to_plot=["Y", "C", "I"])
     """
+    if color_by not in ("shock", "scenario"):
+        raise ValueError(f'color_by must be "shock" or "scenario", got {color_by!r}.')
     irf_map = _irf_to_mapping(irf, units=units)
     vars_to_plot_resolved, shocks_to_plot_resolved = _resolve_vars_and_shocks(irf_map, vars_to_plot, shocks_to_plot)
 
@@ -402,12 +408,13 @@ def plot_irf(
             variable=variable,
             shocks_to_plot=shocks_to_plot_resolved,
             cmap=cmap,
+            color_by=color_by,
             add_scenario_legend=(idx == 0),
             scenario_names=scenario_names,
             show_xticks=show_xticks[idx],
         )
 
-    _add_shocks_legend(fig, shocks_to_plot_resolved, legend, legend_kwargs)
+    _add_shocks_legend(fig, shocks_to_plot_resolved, legend, legend_kwargs, color_by=color_by)
     return fig
 
 
@@ -1847,6 +1854,7 @@ def _plot_irf_panel(
     variable: str,
     shocks_to_plot: list[str] | None,
     cmap: str | Colormap | None,
+    color_by: Literal["shock", "scenario"],
     add_scenario_legend: bool,
     scenario_names: list[str],
     show_xticks: bool,
@@ -1855,18 +1863,22 @@ def _plot_irf_panel(
     if shocks_to_plot is not None:
         sel_dict["shock"] = shocks_to_plot
 
+    scenario_colors = _scenario_colors(cmap, n_scenarios=len(irf_map))
     for scenario_idx, irf_data in enumerate(irf_map.values()):
-        _plot_single_variable(
-            irf_data.sel(**sel_dict),
-            ax=axis,
-            cmap=cmap,
-            ls=_scenario_line_style(scenario_idx),
-        )
+        if color_by == "shock":
+            _plot_single_variable(irf_data.sel(**sel_dict), ax=axis, cmap=cmap, ls=_line_style(scenario_idx))
+            continue
+
+        n_existing_lines = len(axis.get_lines())
+        _plot_single_variable(irf_data.sel(**sel_dict), ax=axis, color=scenario_colors[scenario_idx])
+        for shock_idx, line in enumerate(axis.get_lines()[n_existing_lines:]):
+            line.set_linestyle(_line_style(shock_idx))
 
     if add_scenario_legend and len(scenario_names) > 1 and scenario_names[0] != "":
-        # Scenarios are told apart by line style and shocks by color, so the scenario legend gets one black handle
-        # per line style.
-        handles = [Line2D([], [], color="k", ls=_scenario_line_style(idx)) for idx in range(len(scenario_names))]
+        if color_by == "shock":
+            handles = [Line2D([], [], color="k", ls=_line_style(idx)) for idx in range(len(scenario_names))]
+        else:
+            handles = [Line2D([], [], color=color) for color in scenario_colors]
         axis.legend(handles=handles, labels=scenario_names)
 
     axis.set(title=variable)
@@ -1876,11 +1888,25 @@ def _plot_irf_panel(
     _style_panel(axis)
 
 
-def _scenario_line_style(scenario_idx: int) -> str:
-    return _SCENARIO_LINE_STYLES[scenario_idx % len(_SCENARIO_LINE_STYLES)]
+def _line_style(index: int) -> str:
+    return _LINE_STYLES[index % len(_LINE_STYLES)]
 
 
-def _add_shocks_legend(fig: Figure, shocks_to_plot: list[str] | None, legend: bool, legend_kwargs: dict | None) -> None:
+def _scenario_colors(cmap: str | Colormap | None, n_scenarios: int) -> list:
+    if cmap is None:
+        cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        return [cycle[idx % len(cycle)] for idx in range(n_scenarios)]
+    colormap = matplotlib.colormaps[cmap] if isinstance(cmap, str) else cmap
+    return list(colormap(np.linspace(0, 1, n_scenarios)))
+
+
+def _add_shocks_legend(
+    fig: Figure,
+    shocks_to_plot: list[str] | None,
+    legend: bool,
+    legend_kwargs: dict | None,
+    color_by: Literal["shock", "scenario"],
+) -> None:
     if not legend:
         return
     if legend_kwargs is None:
@@ -1890,6 +1916,12 @@ def _add_shocks_legend(fig: Figure, shocks_to_plot: list[str] | None, legend: bo
             "loc": "lower center",
             "bbox_to_anchor": (0.5, 1.0),
         }
+    if color_by == "scenario":
+        n_shocks = len(shocks_to_plot) if shocks_to_plot is not None else 1
+        handles = [Line2D([], [], color="k", ls=_line_style(idx)) for idx in range(n_shocks)]
+        fig.legend(handles=handles, labels=shocks_to_plot, **legend_kwargs)
+        return
+
     handles = fig.axes[0].get_lines()
     if shocks_to_plot is not None:
         # With several scenarios the first panel holds n_scenarios * n_shocks lines, and the first n_shocks of them
