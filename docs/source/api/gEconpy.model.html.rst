@@ -7,11 +7,12 @@ gEconpy.model.html
 
 .. autosummary::
 
+    block_first_order_conditions
     get_css
     print_gcn_file
     render_gcn_file
     render_model
 
 .. automodule:: gEconpy.model.html
-    :members: get_css, print_gcn_file, render_gcn_file, render_model
+    :members: block_first_order_conditions, get_css, print_gcn_file, render_gcn_file, render_model
     :undoc-members:

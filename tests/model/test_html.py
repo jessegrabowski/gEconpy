@@ -4,7 +4,7 @@ import pytest
 
 from gEconpy import model_from_gcn
 from gEconpy.data import get_example_gcn
-from gEconpy.model.html import SOLVED_STEADY_STATE_TITLE, render_gcn_file, render_model
+from gEconpy.model.html import SOLVED_STEADY_STATE_TITLE, _section, render_gcn_file, render_model
 from gEconpy.model.latex import block_heading
 from tests._resources.cache_compiled_models import load_and_cache_example, load_and_cache_model
 from tests.conftest import TEST_GCNS
@@ -61,6 +61,17 @@ def test_an_unbuilt_file_shows_the_same_view_as_a_built_model(rendered):
     assert r"\max_{K_{t-1}, L_{t}}" in rendered
     assert "subject to" in rendered
     assert r"\quad (\text{mc}_{t})" in rendered
+
+
+def test_an_unbuilt_file_shows_each_programs_first_order_conditions(rendered):
+    """The derivation is the step gEconpy automates, so the view shows its result under the program it came from."""
+    assert rendered.count("First order conditions") == 2
+    assert r"\frac{\partial \mathcal{L}}{\partial K_{t-1}}" in rendered
+
+
+def test_an_expanded_section_opens_itself():
+    """A notebook that walks through one block at a time should not make the reader click each one open."""
+    assert "<details class='block-info' open>" in _section("Household", "", expanded=True)
 
 
 def test_every_color_in_a_layout_rule_is_a_theme_variable(rendered):
@@ -169,6 +180,14 @@ class TestModelRepr:
 
     def test_a_named_multiplier_prints_beside_its_constraint(self, rbc):
         assert r"\quad (\text{mc}_{t})" in rbc._repr_html_()
+
+    def test_the_first_order_conditions_are_the_ones_the_model_solves(self, rbc):
+        """They follow the program they were derived from, in the form the model's equation table holds."""
+        rendered = rbc._repr_html_()
+        condition = next(row for row in rbc.table("equations").rows if row.foc_control is not None)
+
+        assert rendered.index("subject to") < rendered.index("First order conditions")
+        assert condition.left in rendered
 
     def test_the_authored_steady_state_is_the_only_one_shown(self, rbc):
         """``steady_state_relationships`` holds the substituted form, which is unreadable beside the authored one."""
