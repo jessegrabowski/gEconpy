@@ -421,6 +421,47 @@ def test_plot_irf_multiple_scenarios_dict(irf_setup):
     assert len(fig.axes[0].get_lines()) == 2 * len(model.shocks)
 
 
+@pytest.mark.parametrize(
+    ("color_by", "n_colors", "n_line_styles"),
+    [("shock", 1, 2), ("scenario", 2, 1)],
+    ids=["color_by_shock", "color_by_scenario"],
+)
+def test_plot_irf_color_by_names_the_dimension_that_color_distinguishes(irf_setup, color_by, n_colors, n_line_styles):
+    _model, irf = irf_setup
+    fig = plot_irf(
+        {"baseline": irf, "alternative": irf}, vars_to_plot="Y", shocks_to_plot="epsilon_Y", color_by=color_by
+    )
+    lines = fig.axes[0].get_lines()
+
+    assert len({mcolors.to_hex(line.get_color()) for line in lines}) == n_colors
+    assert len({line.get_linestyle() for line in lines}) == n_line_styles
+
+
+def test_plot_irf_color_by_scenario_legends_shocks_by_line_style(irf_setup):
+    model, irf = irf_setup
+    shock_names = [shock.base_name for shock in model.shocks][:2]
+    fig = plot_irf(
+        {"baseline": irf, "alternative": irf},
+        vars_to_plot="Y",
+        shocks_to_plot=shock_names,
+        color_by="scenario",
+        legend=True,
+    )
+    shock_legend = fig.legends[0]
+    scenario_legend = fig.axes[0].get_legend()
+
+    assert [text.get_text() for text in shock_legend.get_texts()] == shock_names
+    assert len({handle.get_linestyle() for handle in shock_legend.legend_handles}) == len(shock_names)
+    assert [text.get_text() for text in scenario_legend.get_texts()] == ["baseline", "alternative"]
+    assert len({mcolors.to_hex(handle.get_color()) for handle in scenario_legend.legend_handles}) == 2
+
+
+def test_plot_irf_rejects_unknown_color_by(irf_setup):
+    _model, irf = irf_setup
+    with pytest.raises(ValueError, match="color_by must be"):
+        plot_irf(irf, color_by="variable")
+
+
 def test_plot_irf_bad_var_raises(irf_setup):
     _model, irf = irf_setup
     with pytest.raises(ValueError, match="variable 'Invalid' not found among available:"):

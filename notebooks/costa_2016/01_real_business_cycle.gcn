@@ -1,0 +1,116 @@
+tryreduce
+{
+    U[], Pi[];
+};
+
+block STEADY_STATE
+{
+    identities
+    {
+        A[ss] = A_bar;
+        P[ss] = 1;
+        R[ss] = P[ss] * (1 / beta - (1 - delta));
+        W[ss] = (1 - alpha) * P[ss] ^ (1 / (1 - alpha)) * (alpha / R[ss]) ^ (alpha / (1 - alpha));
+        Y[ss] = (R[ss] / (R[ss] - delta * alpha)) ^ (sigma / (sigma + phi))
+            * ((1 - alpha) ^ (-phi) * (W[ss] / P[ss]) ^ (1 + phi)) ^ (1 / (sigma + phi));
+        I[ss] = delta * alpha * Y[ss] / R[ss];
+        C[ss] = ((W[ss] / P[ss]) ^ (1 + phi) * ((1 - alpha) * Y[ss]) ^ (-phi)) ^ (1 / sigma);
+        K[ss] = alpha * Y[ss] / (R[ss] / P[ss]);
+        L[ss] = (1 - alpha) * Y[ss] / (W[ss] / P[ss]);
+        MC[ss] = P[ss];
+        lambda[ss] = C[ss] ^ (-sigma) / P[ss];
+    };
+};
+
+block HOUSEHOLD
+{
+    definitions
+    {
+        u[] = C[] ^ (1 - sigma) / (1 - sigma) - L[] ^ (1 + phi) / (1 + phi);
+    };
+
+    controls
+    {
+        C[], L[], K[];
+    };
+
+    objective
+    {
+        U[] = u[] + beta * E[][U[1]];
+    };
+
+    constraints
+    {
+        @exclude
+        P[] * (C[] + K[] - (1 - delta) * K[-1]) = W[] * L[] + R[] * K[-1] + Pi[] : lambda[];
+    };
+
+    identities
+    {
+        K[] = (1 - delta) * K[-1] + I[];
+    };
+
+    calibration
+    {
+        sigma = 2;
+        phi = 1.5;
+        beta = 0.985;
+        delta = 0.025;
+    };
+};
+
+block FIRM
+{
+    controls
+    {
+        K[-1], L[], Y[];
+    };
+
+    objective
+    {
+        Pi[] = P[] * Y[] - W[] * L[] - R[] * K[-1];
+    };
+
+    constraints
+    {
+        Y[] = A[] * K[-1] ^ alpha * L[] ^ (1 - alpha) : MC[];
+    };
+
+    identities
+    {
+        P[] = 1;
+    };
+
+    calibration
+    {
+        alpha = 0.35;
+    };
+};
+
+block TECHNOLOGY
+{
+    identities
+    {
+        log(A[]) = (1 - rho_A) * log(A_bar) + rho_A * log(A[-1]) + epsilon_A[];
+    };
+
+    shocks
+    {
+        epsilon_A[] ~ Normal(mu=0, sigma=sigma_A);
+    };
+
+    calibration
+    {
+        A_bar = 1;
+        rho_A = 0.95;
+        sigma_A = 0.01;
+    };
+};
+
+block EQUILIBRIUM
+{
+    identities
+    {
+        Y[] = C[] + I[];
+    };
+};

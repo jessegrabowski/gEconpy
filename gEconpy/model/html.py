@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Sequence
 from html import escape
 from pathlib import Path
@@ -9,7 +10,7 @@ from IPython.core.display_functions import display
 from IPython.display import HTML
 
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol, render_latex
-from gEconpy.model.latex import authored_equation_latex, block_heading
+from gEconpy.model.latex import authored_equation_latex, block_heading, equation_sides_latex
 from gEconpy.model.steady_state.sympy_engine import resubstitute_steady_state
 from gEconpy.model.tables import PRIOR_STAT_PRECISION, SymbolTable, _format_value
 from gEconpy.parser.ast import GCNModel, SymbolDeclaration, variable_key
@@ -17,6 +18,7 @@ from gEconpy.parser.ast.nodes import GCNBlock, GCNDistribution, GCNEquation
 from gEconpy.parser.loader import load_gcn_file
 
 if TYPE_CHECKING:
+    from gEconpy.model.block.basic import Block
     from gEconpy.model.model import Model
 
 # Captions the fallback steady-state section, which only a model with no parsed file renders. It differs from
@@ -149,8 +151,9 @@ def print_gcn_file(gcn_path: str | Path) -> None:
     """
     Display the blocks of a GCN file as collapsible HTML in a notebook.
 
-    Each block shows the program its author wrote, which is what a built model's own representation shows.
-    Nothing is solved, so a first-order condition does not appear.
+    Each block shows the program its author wrote, followed by the first-order conditions derived from it, which
+    is what a built model's own representation shows. The conditions are taken before any simplification, so they
+    can differ in form from the built model's.
 
     Parameters
     ----------
@@ -185,9 +188,60 @@ def render_gcn_file(gcn_path: str | Path) -> str:
     html : str
         The rendered blocks, including the stylesheet.
     """
-    source_ast = load_gcn_file(gcn_path, simplify_blocks=False).source_ast
+    primitives = load_gcn_file(gcn_path, simplify_blocks=False)
+    source_ast = primitives.source_ast
     overrides = _declared_latex(source_ast.symbols)
-    return _document("".join(_block_section(block, overrides) for block in source_ast.blocks))
+    sections = (
+        _block_section(
+            block,
+            overrides,
+            first_order_conditions=block_first_order_conditions(
+                primitives.block_dict.get(block.name),
+                source_ast=source_ast,
+                overrides=overrides,
+            ),
+            expanded=False,
+        )
+        for block in source_ast.blocks
+    )
+    return _document("".join(sections))
+
+
+def block_first_order_conditions(
+    block: "Block | None",
+    source_ast: GCNModel,
+    overrides: dict[str, str],
+) -> list[tuple[str, str, str]]:
+    """
+    Render the first-order conditions of one solved block, each with the control it was taken with respect to.
+
+    Parameters
+    ----------
+    block : Block, optional
+        The solved block. None for a block the parser does not solve, such as the steady-state block.
+    source_ast : GCNModel
+        The parsed file, which recovers the sides of any authored equation.
+    overrides : dict mapping str to str
+        Declared LaTeX, keyed by the symbol's storage name.
+
+    Returns
+    -------
+    conditions : list of tuple of str
+        One ``(control, left, right)`` triple per condition, in the order the block derived them.
+    """
+    if block is None or not block.controls:
+        return []
+
+    controls = {control.base_name: control for control in block.controls}
+    conditions = []
+    for equation_id, expression in zip(block.system_equation_ids, block.system_equations, strict=True):
+        component, _, control_name = equation_id.partition(".")[2].partition(".")
+        if component != "foc":
+            continue
+
+        left, right = equation_sides_latex(source_ast, equation_id, expression, overrides=overrides)
+        conditions.append((_symbol_latex(controls[control_name], overrides), left, right))
+    return conditions
 
 
 def _document(body: str) -> str:
@@ -197,9 +251,10 @@ def _document(body: str) -> str:
     return f"{get_css()}\n<div class='ge-model math'>\n<div class='model-blocks'>{body}</div>\n</div>"
 
 
-def _section(title: str, body: str) -> str:
+def _section(title: str, body: str, expanded: bool = False) -> str:
+    state = " open" if expanded else ""
     return (
-        f"<details class='block-info'><summary class='block-title'>{escape(title)}</summary>"
+        f"<details class='block-info'{state}><summary class='block-title'>{escape(title)}</summary>"
         f"<div class='block-content'>{body}</div></details>"
     )
 
@@ -277,17 +332,44 @@ def _calibration_html(entries: list[GCNEquation | GCNDistribution], overrides: d
     ]
 
 
-def _block_section(block: GCNBlock, overrides: dict[str, str]) -> str:
+def _first_order_conditions_html(conditions: Sequence[tuple[str, str, str]]) -> list[str]:
+    r"""
+    Render first-order conditions as one aligned display, each labeled with the derivative that produced it.
+
+    The labels are right-aligned and the equations aligned on ``=``. ``alignedat`` puts no space between its
+    columns, unlike ``aligned``, so the gap after a label is the ``\qquad`` written here and does not grow with
+    the widest label.
+    """
+    if not conditions:
+        return []
+
+    rows = [
+        rf"\frac{{\partial \mathcal{{L}}}}{{\partial {control}}}: && \qquad {left} & = {right}"
+        for control, left, right in conditions
+    ]
+    return _labeled(
+        "First order conditions", [_math(r"\begin{alignedat}{2}" + r" \\ ".join(rows) + r"\end{alignedat}")]
+    )
+
+
+def _block_section(
+    block: GCNBlock,
+    overrides: dict[str, str],
+    first_order_conditions: Sequence[tuple[str, str, str]],
+    expanded: bool,
+) -> str:
     """
     Render one authored block, with its components in the order a ``.gcn`` file writes them.
 
     A definition is written before the objective that uses it, so it prints before the program rather than
-    after it.
+    after it. The first-order conditions follow the program they were derived from, as ``(control, left, right)``
+    triples from :func:`block_first_order_conditions` or a model's equation table.
     """
     if block.has_optimization_problem():
         parts = [
             *_labeled("Definitions", [_equation_html(eq, overrides) for eq in block.definitions]),
             *_problem_latex(block, overrides),
+            *_first_order_conditions_html(first_order_conditions),
             *_labeled("Identities", [_equation_html(eq, overrides) for eq in block.identities]),
         ]
     else:
@@ -299,7 +381,7 @@ def _block_section(block: GCNBlock, overrides: dict[str, str]) -> str:
     parts.extend(_labeled("Shocks", shocks))
     parts.extend(_labeled("Calibration", _calibration_html(block.calibration, overrides)))
 
-    return _section(block_heading(block.name), "".join(parts))
+    return _section(block_heading(block.name), "".join(parts), expanded=expanded)
 
 
 def _calibration_section(model: "Model") -> str:
@@ -332,6 +414,8 @@ def render_model(model: "Model", source_ast: GCNModel | None = None) -> str:
     The two halves come from two sources and neither is derived twice. Variables, parameters, shocks and
     their declared captions come from the model. The block structure comes from the parsed file, because the
     solved blocks hold post-simplification equations and would show the author something they did not write.
+    Each block's first-order conditions are the exception: no author writes them, so they come from the model's
+    equations, in the form the model solves.
 
     Parameters
     ----------
@@ -362,9 +446,24 @@ def render_model(model: "Model", source_ast: GCNModel | None = None) -> str:
     ]
 
     if source_ast is not None:
+        # The conditions come from the model's equation table rather than from re-solving the blocks, so they are
+        # the ones the model solves, after simplification.
+        conditions = defaultdict(list)
+        for row in model.table("equations").rows:
+            if row.foc_control is not None:
+                conditions[row.block].append((row.foc_control, row.left, row.right))
+
         # The authored steady-state block renders here too, in the form its author wrote rather than the
         # substituted form ``steady_state_relationships`` holds.
-        sections.extend(_block_section(block, overrides) for block in source_ast.blocks)
+        sections.extend(
+            _block_section(
+                block,
+                overrides,
+                first_order_conditions=conditions[block.name],
+                expanded=False,
+            )
+            for block in source_ast.blocks
+        )
     elif model.steady_state_relationships:
         sections.append(
             _section(

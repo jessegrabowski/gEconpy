@@ -54,6 +54,7 @@ folder_title_map = {
     "estimation": "Estimation",
     "case_study": "Case Studies",
     "paper_replications": "Paper Reproductions",
+    "costa_2016": "Understanding DSGE (2016)",
 }
 
 # Cell tag that picks the cell whose first image becomes the notebook's gallery thumbnail.

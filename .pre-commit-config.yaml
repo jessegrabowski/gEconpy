@@ -11,13 +11,14 @@ repos:
     -   id: trailing-whitespace
     -   id: check-case-conflict
     -   id: check-added-large-files
-        exclude: ^notebooks/(estimation/(rbc_with_growth|mixed_frequency_estimation)|introductory/second_order_solver|paper_replications/smets_wouters_03)\.ipynb$
+        exclude: ^notebooks/(estimation/(rbc_with_growth|mixed_frequency_estimation)|introductory/second_order_solver|paper_replications/smets_wouters_03|costa_2016/[^/]+)\.ipynb$
 
 - repo: https://github.com/astral-sh/ruff-pre-commit
   rev: v0.16.7
   hooks:
     - id: ruff-format
       types_or: [ python, pyi, jupyter ]
+      exclude: ^notebooks/costa_2016/
     - id: ruff
       args: [ --fix, --unsafe-fixes, --exit-non-zero-on-fix ]
       types_or: [ python, pyi, jupyter ]
