@@ -5,10 +5,9 @@ import pytensor
 from pytensor.compile.executor import Function
 from pytensor.compile.mode import Mode
 from pytensor.compile.sharedvalue import SharedVariable
-from pytensor.graph.fg import FunctionGraph
+from pytensor.graph.fg import FrozenFunctionGraph
 from pytensor.graph.rewriting import rewrite_graph
 from pytensor.graph.traversal import graph_inputs
-from pytensor.graph.utils import MissingInputError
 from pytensor.tensor.variable import TensorVariable
 
 
@@ -82,8 +81,8 @@ def compile_pytensor_function(
     frozen_givens = _freeze_pairs(givens)
     try:
         graph = _GraphKey(tuple(inputs), outputs, frozen_givens)
-    except MissingInputError:
-        # pytensor.function tolerates an input list FunctionGraph rejects. Those still compile, just uncached.
+    except ValueError:
+        # A graph with a missing input has no key. pytensor.function raises a clearer error for it than the key does.
         return _compile(
             tuple(inputs),
             outputs,
@@ -161,7 +160,7 @@ class _GraphKey:
         # name them both or it cannot be built at all.
         substituted = tuple(source for source, _ in givens or ())
         shared = tuple(root for root in graph_inputs(output_list) if isinstance(root, SharedVariable))
-        frozen = FunctionGraph(list(inputs) + list(substituted) + list(shared), output_list, clone=True).freeze()
+        frozen = FrozenFunctionGraph.from_io(inputs + substituted + shared, output_list)
         # Freezing compares a shared variable by its type, so two holding different values look identical. The
         # compiled function reads one specific variable's storage, so they are compared by identity instead.
         self._identity = (frozen, tuple(variable.name for variable in inputs), is_sequence, shared)
