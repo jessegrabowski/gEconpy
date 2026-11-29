@@ -4,6 +4,7 @@ import pytensor.tensor as pt
 import pytest
 
 from pytensor.graph.replace import graph_replace
+from pytensor.graph.utils import MissingInputError
 
 from gEconpy.pytensorf.compile import (
     clear_compile_cache,
@@ -71,6 +72,18 @@ def test_clear_cache():
     clear_compile_cache()
     after = compile_cache_info()
     assert (after.hits, after.misses, after.currsize) == (0, 0, 0)
+
+
+def test_a_graph_with_a_missing_input_bypasses_the_cache():
+    """The cache key cannot be built for such a graph, so ``pytensor.function`` reports the missing input."""
+    x = pt.dscalar("x")
+    y = pt.dscalar("y")
+
+    with pytest.raises(MissingInputError, match=r"\(y\)"):
+        compile_pytensor_function([x], [x + y], mode="FAST_COMPILE")
+
+    info = compile_cache_info()
+    assert (info.hits, info.misses, info.currsize) == (0, 0, 0)
 
 
 def test_a_rebuilt_graph_hits_the_cache():
