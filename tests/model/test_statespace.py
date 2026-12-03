@@ -1905,6 +1905,7 @@ def test_identification_of_an_rbc_observed_with_measurement_error_is_full_rank(r
     ids=["empty", "unknown"],
 )
 def test_identification_rejects_invalid_tests(rbc_statespace, tests, message):
+    rbc_statespace.configure(observed_states=["Y"], verbose=False)
     with pytest.raises(ValueError, match=message):
         rbc_statespace.sample_identification(xr.Dataset(), tests=tests, n_lags=2, tol=1e-6, normalize_rows=True)
 
