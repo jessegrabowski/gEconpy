@@ -1781,6 +1781,135 @@ def test_second_order_observed_autocorrelations_are_those_of_the_pruned_moments(
     assert_allclose(sampled.values, expected, rtol=1e-6)
 
 
+def test_second_order_observable_moments_are_those_of_the_pruned_moments(two_shock_order_2_unjittered_statespace):
+    ss_mod = two_shock_order_2_unjittered_statespace
+    ss_mod.configure(**TWO_SHOCK_EXACT_CONFIGURATION)
+    values = _two_shock_exact_values()
+    n_lags = 2
+    _, dr_names, mean, autocovariances = _two_shock_pruned_moments(n_lags=n_lags + 1)
+
+    observed = [dr_names.index(name) for name in ["Y", "C"]]
+    autocovariances = autocovariances[:, observed][:, :, observed]
+    autocovariances[0] += (
+        np.diag([TWO_SHOCK_ERROR_SIGMAS["error_sigma_Y"], TWO_SHOCK_ERROR_SIGMAS["error_sigma_C"]]) ** 2
+    )
+    inputs = [ss_mod._name_to_variable[name] for name in ss_mod.param_names]
+    moments, obs_intercept = pytensor.function(
+        inputs, [ss_mod._observable_moments(n_lags=n_lags), ss_mod.ssm["obs_intercept"]], on_unused_input="ignore"
+    )(*[values[name] for name in ss_mod.param_names])
+
+    rows, columns = np.tril_indices(2)
+    expected = np.concatenate(
+        [obs_intercept + mean[observed], autocovariances[0][rows, columns], autocovariances[1:].ravel()]
+    )
+    assert_allclose(moments, expected, rtol=1e-6)
+
+
+def _symmetric_perturbations(ss_mod, values, step):
+    """Yield each Jacobian column's label with the parameter values moved by ``+step`` and ``-step`` along it."""
+    shock_names = [shock.base_name for shock in ss_mod.shocks]
+    for name in ss_mod.param_names:
+        value = np.asarray(values[name], dtype=float)
+        if value.ndim == 0:
+            yield name, values | {name: value + step}, values | {name: value - step}
+            continue
+        for i, j in zip(*np.tril_indices(len(shock_names)), strict=True):
+            direction = np.zeros_like(value)
+            direction[i, j] = direction[j, i] = 1.0
+            label = f"{name}[{shock_names[i]}, {shock_names[j]}]"
+            yield label, values | {name: value + step * direction}, values | {name: value - step * direction}
+
+
+@pytest.mark.parametrize("order", [1, 2], ids=["order_1", "order_2"])
+def test_observable_moment_jacobian_matches_finite_differences(
+    order, autocorrelation_setup, two_shock_order_2_unjittered_statespace
+):
+    if order == 1:
+        ss_mod, posterior = autocorrelation_setup
+        values = {name: float(posterior[name].isel(chain=0, draw=0)) for name in ss_mod.param_names}
+    else:
+        ss_mod = two_shock_order_2_unjittered_statespace
+        ss_mod.configure(**TWO_SHOCK_EXACT_CONFIGURATION)
+        values = _two_shock_exact_values()
+
+    moments = ss_mod._observable_moments(n_lags=2)
+    jacobian, labels = ss_mod._parameter_jacobian(moments)
+    inputs = [ss_mod._name_to_variable[name] for name in ss_mod.param_names]
+    moments_and_jacobian = pytensor.function(inputs, [moments, jacobian], on_unused_input="ignore")
+
+    def evaluate(point):
+        return moments_and_jacobian(*[point[name] for name in ss_mod.param_names])
+
+    _, analytic = evaluate(values)
+    step = 1e-7
+    finite_difference = {
+        label: (evaluate(up)[0] - evaluate(down)[0]) / (2 * step)
+        for label, up, down in _symmetric_perturbations(ss_mod, values, step)
+    }
+
+    assert list(finite_difference) == labels
+    assert_allclose(analytic, np.column_stack(list(finite_difference.values())), rtol=1e-4, atol=1e-7)
+
+
+def _constant_draws(values, n_draws):
+    return xr.Dataset(
+        {name: (("chain", "draw"), np.full((1, n_draws), value)) for name, value in values.items()},
+        coords={"chain": [0], "draw": np.arange(n_draws)},
+    )
+
+
+def test_identification_finds_parameters_that_enter_only_as_a_product():
+    ss_mod = statespace_from_gcn(TEST_GCNS / "product_only_params.gcn", verbose=False)
+    ss_mod.configure(observed_states=["x", "y"], verbose=False)
+    draws = _constant_draws({"rho": 0.8, "sigma_epsilon_x": 0.01, "sigma_epsilon_y": 0.02}, n_draws=3)
+    draws["alpha"] = ("chain", "draw"), [[0.5, 1.0, 2.0]]
+    draws["gamma"] = ("chain", "draw"), [[1.5, 0.5, 0.25]]
+
+    identification = ss_mod.sample_identification(draws, tests=["moments"], n_lags=2, tol=1e-6, normalize_rows=True)
+    moments = identification["moments"].to_dataset()
+
+    n_parameters = len(ss_mod.param_names)
+    assert moments.attrs == {"tol": 1e-6, "normalize_rows": 1, "n_lags": 2}
+    assert type(moments.attrs["normalize_rows"]) is int
+    assert list(moments["parameter"].values) == list(ss_mod.param_names)
+    assert moments["right_singular_vectors"].dims == ("chain", "draw", "singular_value", "parameter")
+    assert moments["pairwise_cosine"].dims == ("chain", "draw", "parameter", "parameter_aux")
+    assert_allclose(moments["jacobian_rank"].values, n_parameters - 1)
+
+    null_direction = moments["right_singular_vectors"].isel(chain=0, singular_value=n_parameters - 1)
+    expected = xr.zeros_like(null_direction)
+    expected.loc[{"parameter": "alpha"}] = draws["alpha"].isel(chain=0)
+    expected.loc[{"parameter": "gamma"}] = -draws["gamma"].isel(chain=0)
+    expected = expected / np.sqrt((expected**2).sum("parameter"))
+    sign = np.sign((null_direction * expected).sum("parameter"))
+    assert_allclose((sign * null_direction).values, expected.values, atol=1e-8)
+    assert_allclose(moments["pairwise_cosine"].sel(parameter="alpha", parameter_aux="gamma").values, 1.0)
+
+
+def test_identification_of_an_rbc_observed_with_measurement_error_is_full_rank(rbc_statespace):
+    observed = ["Y", "C", "I", "L"]
+    rbc_statespace.configure(observed_states=observed, measurement_error=observed, verbose=False)
+    calibration = load_and_cache_model("rbc_linearized.gcn").parameters()
+    values = {name: float(calibration[name]) if name in calibration else 0.01 for name in rbc_statespace.param_names}
+
+    moments = rbc_statespace.sample_identification(
+        _constant_draws(values, n_draws=1), tests=["moments"], n_lags=2, tol=1e-6, normalize_rows=False
+    )["moments"]
+
+    assert_allclose(moments["jacobian_rank"].values, len(values))
+
+
+@pytest.mark.parametrize(
+    "tests, message",
+    [([], "at least one identification test"), (["moments", "spectrum"], "Unknown identification tests")],
+    ids=["empty", "unknown"],
+)
+def test_identification_rejects_invalid_tests(rbc_statespace, tests, message):
+    rbc_statespace.configure(observed_states=["Y"], verbose=False)
+    with pytest.raises(ValueError, match=message):
+        rbc_statespace.sample_identification(xr.Dataset(), tests=tests, n_lags=2, tol=1e-6, normalize_rows=True)
+
+
 def test_second_order_likelihood_of_a_linear_model_is_the_first_order_likelihood():
     """
     A linear model has no second-order terms, so its second-order state parts stay at zero.

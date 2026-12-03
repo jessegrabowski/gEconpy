@@ -1,0 +1,36 @@
+options
+{
+    linear = True;
+};
+
+block Steady_State
+{
+    identities
+    {
+        x[ss] = 0;
+        y[ss] = 0;
+    };
+};
+
+block System
+{
+    identities
+    {
+        # alpha and gamma enter only through their product, so the data cannot separate them.
+        x[] = rho * x[-1] + epsilon_x[];
+        y[] = alpha * gamma * x[-1] + epsilon_y[];
+    };
+
+    shocks
+    {
+        epsilon_x[];
+        epsilon_y[];
+    };
+
+    calibration
+    {
+        rho = 0.8;
+        alpha = 0.5;
+        gamma = 1.5;
+    };
+};

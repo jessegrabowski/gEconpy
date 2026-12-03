@@ -48,6 +48,7 @@ from sympytensor import as_tensor
 from gEconpy.classes.containers import SymbolDictionary
 from gEconpy.classes.distributions import CompositeDistribution
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol
+from gEconpy.model import identification
 from gEconpy.model.perturbation import CompositionDerivatives, DROrder, _log_linear_treatment, check_bk_condition_pt
 from gEconpy.model.pruning import pruned_second_order_path, pruned_second_order_system
 from gEconpy.model.tables import group_dataset
@@ -1665,6 +1666,91 @@ class DSGEStateSpace(PyMCStateSpace):
             progressbar=False,
         )["steady_state"].rename({STEADY_STATE_DIM: variable_dim})
 
+    def _autocovariances(
+        self,
+        T: pt.TensorVariable,
+        Z: pt.TensorVariable,
+        R: pt.TensorVariable,
+        H: pt.TensorVariable,
+        Q: pt.TensorVariable,
+        n_lags: int,
+        lag_step: int,
+        observed: bool,
+    ) -> pt.TensorVariable:
+        """
+        Stationary autocovariances at lags ``0, lag_step, ..., n_lags * lag_step``, stacked on the leading axis.
+
+        With ``observed``, they are the autocovariances of the observed series, with measurement error in the lag-0
+        term. Otherwise they are those of the latent states.
+        """
+        Sigma = pt.linalg.solve_discrete_lyapunov(T, R @ Q @ R.T)
+        if self._stationary_covariance_is_positive_definite:
+            Sigma = assume(Sigma, positive_definite=True)
+
+        T_step = pt.linalg.matrix_power(T, lag_step)
+        eye = pt.eye(T.shape[0])
+        powers = pytensor.scan(
+            lambda prev, mat: prev @ mat,
+            outputs_info=eye,
+            non_sequences=[T_step],
+            n_steps=n_lags,
+            return_updates=False,
+        )
+        T_powers = pt.concatenate([eye[None], powers], axis=0)
+
+        if observed:
+            autocov = (Z @ (T_powers @ Sigma)) @ Z.T
+            autocov_0 = Z @ Sigma @ Z.T + H
+        else:
+            autocov = T_powers @ Sigma
+            autocov_0 = Sigma
+        return pt.set_subtensor(autocov[0], autocov_0)
+
+    def _observable_moments(self, n_lags: int) -> pt.TensorVariable:
+        """
+        Stack the observed series' stationary mean, covariance lower triangle, and autocovariances to ``n_lags``.
+
+        At second order the mean is that of the pruned system, which ``initial_state`` already holds.
+        """
+        mean = self.ssm["obs_intercept"] + self.ssm["design"] @ self.ssm["initial_state"]
+        autocov = self._autocovariances(
+            T=self.ssm["transition"],
+            Z=self.ssm["design"],
+            R=self.ssm["selection"],
+            H=self.ssm["obs_cov"],
+            Q=self.ssm["state_cov"],
+            n_lags=n_lags,
+            lag_step=1,
+            observed=True,
+        )
+        rows, columns = np.tril_indices(self.k_endog)
+        return pt.concatenate([mean, autocov[0][rows, columns], autocov[1:].ravel()])
+
+    def _parameter_jacobian(self, output: pt.TensorVariable) -> tuple[pt.TensorVariable, list[str]]:
+        """
+        Differentiate a vector ``output`` by every free parameter, returning one column per parameter and its label.
+
+        A full shock covariance contributes one column per entry of its lower triangle, the sum of the derivatives
+        by the two symmetric entries, because the statespace only ever reads it as a symmetric matrix.
+        """
+        variables = [self._name_to_variable[name] for name in self.param_names]
+        jacobians = pt.jacobian(output, variables, disconnected_inputs="ignore")
+
+        columns, labels = [], []
+        for name, jacobian in zip(self.param_names, jacobians, strict=True):
+            if jacobian.ndim == 1:
+                columns.append(jacobian[:, None])
+                labels.append(name)
+                continue
+
+            shock_names = [shock.base_name for shock in self.shocks]
+            rows, cols = np.tril_indices(len(shock_names))
+            off_diagonal = (rows != cols).astype(floatX)
+            columns.append(jacobian[:, rows, cols] + off_diagonal * jacobian[:, cols, rows])
+            labels.extend(f"{name}[{shock_names[i]}, {shock_names[j]}]" for i, j in zip(rows, cols, strict=True))
+
+        return pt.concatenate(columns, axis=1), labels
+
     def sample_autocorrelation_matrices(
         self,
         idata: xr.DataTree | xr.Dataset,
@@ -1744,37 +1830,107 @@ class DSGEStateSpace(PyMCStateSpace):
         with pm.Model(coords=coords) as acf_model:
             dummy_graph.build_dummy_graph(self, coords=self.coords, dims=param_dims)
             _, _, _, _, T, Z, R, H, Q = self.unpack_statespace()
-
-            Sigma = pt.linalg.solve_discrete_lyapunov(T, R @ Q @ R.T)
-            if self._stationary_covariance_is_positive_definite:
-                Sigma = assume(Sigma, positive_definite=True)
-
-            T_step = pt.linalg.matrix_power(T, lag_step)
-            eye = pt.eye(T.shape[0])
-            powers = pytensor.scan(
-                lambda prev, mat: prev @ mat,
-                outputs_info=eye,
-                non_sequences=[T_step],
-                n_steps=n_lags,
-                return_updates=False,
+            autocov = self._autocovariances(
+                T=T, Z=Z, R=R, H=H, Q=Q, n_lags=n_lags, lag_step=lag_step, observed=observed
             )
-            T_powers = pt.concatenate([eye[None], powers], axis=0)
 
-            if observed:
-                autocov = (Z @ (T_powers @ Sigma)) @ Z.T
-                autocov_0 = Z @ Sigma @ Z.T + H
-            else:
-                autocov = T_powers @ Sigma
-                autocov_0 = Sigma
-            autocov = pt.set_subtensor(autocov[0], autocov_0)
-
-            std = pt.sqrt(pt.diag(autocov_0))
+            std = pt.sqrt(pt.diag(autocov[0]))
             autocorr = autocov / pt.outer(std, std)[None]
             pm.Deterministic(name, autocorr, dims=("lag", state_dim, aux_dim))
 
         return pm.compute_deterministics(
             posterior, var_names=[name], model=acf_model, compile_kwargs=compile_kwargs, progressbar=False
         )[name]
+
+    def sample_identification(
+        self,
+        idata: xr.DataTree | xr.Dataset,
+        *,
+        tests: list[Literal["moments"]],
+        n_lags: int,
+        tol: float,
+        normalize_rows: bool,
+        compile_kwargs: dict | None = None,
+    ) -> xr.DataTree:
+        r"""
+        Check local identification of the free parameters at each draw.
+
+        The ``moments`` test is Iskrev (2010) at first order and Mutschler (2015) at second order. It differentiates
+        the stacked moments of the observed series, :math:`m(\theta) = [E[y], \operatorname{vech}(\Gamma_0),
+        \operatorname{vec}(\Gamma_1), \ldots, \operatorname{vec}(\Gamma_k)]`, by every free parameter. A
+        parameter vector is locally identified from these moments when the Jacobian has full column rank. At second
+        order the moments are those of the pruned system.
+
+        Parameters
+        ----------
+        idata : DataTree or Dataset
+            Inference data whose ``posterior`` group holds draws of the model parameters, or that group itself.
+        tests : list of str
+            The tests to run. ``"moments"`` is the only test.
+        n_lags : int
+            Number of autocovariance lags in the moment vector.
+        tol : float
+            Relative rank tolerance. A singular value counts towards the rank when it exceeds ``tol`` times the
+            largest singular value of the same draw.
+        normalize_rows : bool
+            Divide each row of the Jacobian by its largest absolute entry before the diagnostics, as Dynare's
+            ``normalize_jacobians`` does. This changes the singular values and the cosines, not the null space.
+        compile_kwargs : dict, optional
+            Passed through to :func:`pymc.compute_deterministics`. Defaults to None.
+
+        Returns
+        -------
+        identification : DataTree
+            One node per test, with dims ``(chain, draw, ...)``. Each node holds ``singular_values`` in decreasing
+            order, ``right_singular_vectors`` whose rows from ``jacobian_rank`` onwards span the null space,
+            ``jacobian_rank``, ``pairwise_cosine`` between Jacobian columns, and ``multiple_collinearity``, the cosine
+            between each column and its projection onto the others. The node's attributes record ``tol``,
+            ``normalize_rows`` as 0 or 1, since netCDF cannot store a boolean, and ``n_lags``.
+        """
+        if not tests:
+            raise ValueError("Request at least one identification test. The available test is 'moments'.")
+        unknown = set(tests) - {"moments"}
+        if unknown:
+            raise ValueError(f"Unknown identification tests {sorted(unknown)}. The available test is 'moments'.")
+
+        posterior = idata.posterior if hasattr(idata, "posterior") else idata
+        jacobian, labels = self._parameter_jacobian(self._observable_moments(n_lags=n_lags))
+        if normalize_rows:
+            jacobian = identification.normalize_rows(jacobian)
+
+        coords = {
+            **self.coords,
+            "parameter": labels,
+            "parameter_aux": labels,
+            "singular_value": np.arange(len(labels)),
+        }
+        param_dims = {param: list(dims) for param, dims in self.param_dims.items() if dims is not None}
+
+        with pm.Model(coords=coords) as identification_model:
+            dummy_graph.build_dummy_graph(self, coords=self.coords, dims=param_dims)
+            (jacobian,) = self._in_model(identification_model, [jacobian])
+            singular_values, right_singular_vectors, jacobian_rank = identification.singular_value_decomposition(
+                jacobian, tol=tol
+            )
+            diagnostics = {
+                "singular_values": (singular_values, ("singular_value",)),
+                "right_singular_vectors": (right_singular_vectors, ("singular_value", "parameter")),
+                "jacobian_rank": (jacobian_rank, ()),
+                "pairwise_cosine": (identification.pairwise_cosines(jacobian), ("parameter", "parameter_aux")),
+                "multiple_collinearity": (identification.multiple_collinearity(jacobian, tol=tol), ("parameter",)),
+            }
+            for name, (value, dims) in diagnostics.items():
+                pm.Deterministic(name, value, dims=dims)
+
+        moment_diagnostics = pm.compute_deterministics(
+            posterior,
+            var_names=list(diagnostics),
+            model=identification_model,
+            compile_kwargs=compile_kwargs,
+            progressbar=False,
+        )
+        moment_diagnostics.attrs = {"tol": tol, "normalize_rows": int(normalize_rows), "n_lags": n_lags}
+        return xr.DataTree.from_dict({"moments": moment_diagnostics})
 
     def sample_unconditional_prior(
         self,
