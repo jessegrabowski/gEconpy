@@ -58,6 +58,7 @@ gEconpy
     gEconpy.model.build <gEconpy.model.build>
     gEconpy.model.compile <gEconpy.model.compile>
     gEconpy.model.html <gEconpy.model.html>
+    gEconpy.model.identification <gEconpy.model.identification>
     gEconpy.model.latex <gEconpy.model.latex>
     gEconpy.model.model <gEconpy.model.model>
     gEconpy.model.parameters <gEconpy.model.parameters>
