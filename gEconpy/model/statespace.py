@@ -48,6 +48,7 @@ from sympytensor import as_tensor
 from gEconpy.classes.containers import SymbolDictionary
 from gEconpy.classes.distributions import CompositeDistribution
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol
+from gEconpy.model import identification
 from gEconpy.model.perturbation import CompositionDerivatives, DROrder, _log_linear_treatment, check_bk_condition_pt
 from gEconpy.model.pruning import pruned_second_order_path, pruned_second_order_system
 from gEconpy.model.tables import group_dataset
@@ -1840,6 +1841,96 @@ class DSGEStateSpace(PyMCStateSpace):
         return pm.compute_deterministics(
             posterior, var_names=[name], model=acf_model, compile_kwargs=compile_kwargs, progressbar=False
         )[name]
+
+    def sample_identification(
+        self,
+        idata: xr.DataTree | xr.Dataset,
+        *,
+        tests: list[Literal["moments"]],
+        n_lags: int,
+        tol: float,
+        normalize_rows: bool,
+        compile_kwargs: dict | None = None,
+    ) -> xr.DataTree:
+        r"""
+        Check local identification of the free parameters at each draw.
+
+        The ``moments`` test is Iskrev (2010) at first order and Mutschler (2015) at second order. It differentiates
+        the stacked moments of the observed series, :math:`m(\theta) = [E[y], \operatorname{vech}(\Gamma_0),
+        \operatorname{vec}(\Gamma_1), \ldots, \operatorname{vec}(\Gamma_k)]`, by every free parameter. A
+        parameter vector is locally identified from these moments when the Jacobian has full column rank. At second
+        order the moments are those of the pruned system.
+
+        Parameters
+        ----------
+        idata : DataTree or Dataset
+            Inference data whose ``posterior`` group holds draws of the model parameters, or that group itself.
+        tests : list of str
+            The tests to run. ``"moments"`` is the only test.
+        n_lags : int
+            Number of autocovariance lags in the moment vector.
+        tol : float
+            Relative rank tolerance. A singular value counts towards the rank when it exceeds ``tol`` times the
+            largest singular value of the same draw.
+        normalize_rows : bool
+            Divide each row of the Jacobian by its largest absolute entry before the diagnostics, as Dynare's
+            ``normalize_jacobians`` does. This changes the singular values and the cosines, not the null space.
+        compile_kwargs : dict, optional
+            Passed through to :func:`pymc.compute_deterministics`. Defaults to None.
+
+        Returns
+        -------
+        identification : DataTree
+            One node per test, with dims ``(chain, draw, ...)``. Each node holds ``singular_values`` in decreasing
+            order, ``right_singular_vectors`` whose rows from ``jacobian_rank`` onwards span the null space,
+            ``jacobian_rank``, ``pairwise_cosine`` between Jacobian columns, and ``multiple_collinearity``, the cosine
+            between each column and its projection onto the others. The node's attributes record ``tol``,
+            ``normalize_rows`` as 0 or 1, since netCDF cannot store a boolean, and ``n_lags``.
+        """
+        if not tests:
+            raise ValueError("Request at least one identification test. The available test is 'moments'.")
+        unknown = set(tests) - {"moments"}
+        if unknown:
+            raise ValueError(f"Unknown identification tests {sorted(unknown)}. The available test is 'moments'.")
+
+        posterior = idata.posterior if hasattr(idata, "posterior") else idata
+        jacobian, labels = self._parameter_jacobian(self._observable_moments(n_lags=n_lags))
+        if normalize_rows:
+            jacobian = identification.normalize_rows(jacobian)
+
+        coords = {
+            **self.coords,
+            "parameter": labels,
+            "parameter_aux": labels,
+            "singular_value": np.arange(len(labels)),
+        }
+        param_dims = {param: list(dims) for param, dims in self.param_dims.items() if dims is not None}
+
+        with pm.Model(coords=coords) as identification_model:
+            dummy_graph.build_dummy_graph(self, coords=self.coords, dims=param_dims)
+            (jacobian,) = self._in_model(identification_model, [jacobian])
+            singular_values, right_singular_vectors, jacobian_rank = identification.singular_value_decomposition(
+                jacobian, tol=tol
+            )
+            diagnostics = {
+                "singular_values": (singular_values, ("singular_value",)),
+                "right_singular_vectors": (right_singular_vectors, ("singular_value", "parameter")),
+                "jacobian_rank": (jacobian_rank, ()),
+                "pairwise_cosine": (identification.pairwise_cosines(jacobian), ("parameter", "parameter_aux")),
+                "multiple_collinearity": (identification.multiple_collinearity(jacobian, tol=tol), ("parameter",)),
+            }
+            for name, (value, dims) in diagnostics.items():
+                pm.Deterministic(name, value, dims=dims)
+
+        moment_diagnostics = pm.compute_deterministics(
+            posterior,
+            var_names=list(diagnostics),
+            model=identification_model,
+            compile_kwargs=compile_kwargs,
+            progressbar=False,
+        )
+        moment_diagnostics.attrs = {"tol": tol, "normalize_rows": int(normalize_rows), "n_lags": n_lags}
+        return xr.DataTree.from_dict({"moments": moment_diagnostics})
 
     def sample_unconditional_prior(
         self,
