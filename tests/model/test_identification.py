@@ -40,8 +40,22 @@ def test_dependent_column_gives_its_null_direction(diagnostics):
     assert rank == 2
     assert singular_values[2] < TOL * singular_values[0]
     null_direction = right_singular_vectors[rank]
-    assert_allclose(np.abs(null_direction), np.abs([1, 2, -1]) / np.sqrt(6), atol=1e-12)
+    expected = np.array([1, 2, -1]) / np.sqrt(6)
+    assert_allclose(np.sign(null_direction @ expected) * null_direction, expected, atol=1e-12)
     assert_allclose(collinearity, 1.0, atol=1e-12)
+
+
+def test_zero_column_drops_rank_and_has_undefined_cosines(diagnostics):
+    jacobian = np.column_stack([np.random.default_rng(4).normal(size=(5, 2)), np.zeros(5)])
+
+    _, right_singular_vectors, rank, cosines, collinearity = diagnostics(jacobian)
+
+    assert rank == 2
+    assert_allclose(np.abs(right_singular_vectors[rank]), [0.0, 0.0, 1.0], atol=1e-12)
+    assert np.isnan(cosines[2]).all()
+    assert np.isnan(cosines[:, 2]).all()
+    assert np.isnan(collinearity[2])
+    assert np.isfinite(collinearity[:2]).all()
 
 
 def test_fewer_moments_than_parameters_pads_singular_values(diagnostics):
