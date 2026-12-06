@@ -467,6 +467,18 @@ class ErrorCode(Enum):
         ),
     )
 
+    E107 = ErrorInfo(
+        title="Shock distribution names an unknown parameter",
+        explanation=(
+            "Every name in a shock distribution's arguments must be a parameter given a value in a calibration block."
+        ),
+        common_causes=(
+            "A typo in the parameter name",
+            "A parameter defined by a calibrating equation or an expression of other parameters",
+        ),
+        fixes=("Calibrate the parameter with a value, as in 'sigma_A = 0.01;'",),
+    )
+
     W001 = ErrorInfo(
         title="Unused parameter",
         explanation="A parameter is calibrated but never used in any equation.",

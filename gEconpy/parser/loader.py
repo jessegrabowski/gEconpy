@@ -6,7 +6,6 @@ from typing import Literal
 import sympy as sp
 
 from gEconpy.classes.containers import SymbolDictionary
-from gEconpy.classes.distributions import CompositeDistribution
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol, merge_assumptions
 from gEconpy.exceptions import DuplicateParameterError
 from gEconpy.model.block import Block
@@ -56,10 +55,10 @@ class ModelPrimitives:
         Parameters defined as expressions of other parameters.
     distributions : SymbolDictionary
         Prior distributions declared in calibration blocks, keyed by parameter name.
-    shock_distributions : SymbolDictionary
-        Shock distributions whose parameters reference model parameters, keyed by shock name.
+    shock_declarations : dict of str to GCNDistribution
+        The distribution declaration of each declared shock, keyed by shock name.
     distribution_param_names : set of str
-        Parameter names referenced inside shock distribution arguments.
+        Names of the parameters that shock distribution arguments refer to.
     ss_solution_dict : SymbolDictionary
         Steady-state values the user supplied in the steady state block, each with every other entry of the block
         substituted in.
@@ -91,7 +90,7 @@ class ModelPrimitives:
     calib_dict: SymbolDictionary
     deterministic_dict: SymbolDictionary
     distributions: SymbolDictionary
-    shock_distributions: SymbolDictionary
+    shock_declarations: dict[str, GCNDistribution]
     distribution_param_names: set[str]
     ss_solution_dict: SymbolDictionary
     ss_definitions: dict[sp.Expr, sp.Expr]
@@ -184,7 +183,8 @@ def ast_model_to_primitives(
     )
 
     variables, shocks = _block_dict_to_variables_and_shocks(block_dict)
-    distributions, shock_distributions, distribution_param_names = _extract_distributions(model)
+    param_dict = _block_dict_to_param_dict(block_dict, "param_dict")
+    distributions, shock_declarations, distribution_param_names = _extract_distributions(model, param_dict)
 
     return ModelPrimitives(
         equations=_block_dict_to_equation_list(block_dict),
@@ -193,11 +193,11 @@ def ast_model_to_primitives(
         source_ast=model,
         variables=variables,
         shocks=shocks,
-        param_dict=_block_dict_to_param_dict(block_dict, "param_dict"),
+        param_dict=param_dict,
         calib_dict=_block_dict_to_param_dict(block_dict, "calib_dict"),
         deterministic_dict=_block_dict_to_param_dict(block_dict, "deterministic_dict"),
         distributions=distributions,
-        shock_distributions=shock_distributions,
+        shock_declarations=shock_declarations,
         distribution_param_names=distribution_param_names,
         ss_solution_dict=ss_solution_dict,
         ss_definitions=ss_definitions,
@@ -468,9 +468,11 @@ def _extract_tryreduce(model: GCNModel, variables: list[TimeAwareSymbol]) -> lis
     return [variables_by_base_name[name] for name in base_names if name in variables_by_base_name]
 
 
-def _extract_distributions(model: GCNModel) -> tuple[SymbolDictionary, SymbolDictionary, set[str]]:
+def _extract_distributions(
+    model: GCNModel, param_dict: SymbolDictionary
+) -> tuple[SymbolDictionary, dict[str, GCNDistribution], set[str]]:
     distributions = SymbolDictionary()
-    shock_distributions = SymbolDictionary()
+    shock_declarations: dict[str, GCNDistribution] = {}
     distribution_param_names: set[str] = set()
 
     for ast_block in model.blocks:
@@ -486,72 +488,25 @@ def _extract_distributions(model: GCNModel) -> tuple[SymbolDictionary, SymbolDic
             distributions[item.parameter_name] = dist
 
         for item in ast_block.shock_distributions:
-            shock_dist = _create_shock_distribution(item, distributions)
-            if shock_dist is not None:
-                shock_distributions[item.parameter_name] = shock_dist
+            param_names = _named_distribution_params(item)
+            missing = sorted(param_names - set(param_dict))
+            if missing:
+                names = ", ".join(f"'{name}'" for name in missing)
+                raise GCNSemanticError(
+                    f"The distribution of shock '{item.parameter_name}' names {names}, which "
+                    f"{'is not a parameter' if len(missing) == 1 else 'are not parameters'} with a calibrated value",
+                    code=ErrorCode.E107,
+                    location=item.location,
+                )
+            shock_declarations[item.parameter_name] = item
+            distribution_param_names |= param_names
 
-            for kwarg_value in item.dist_kwargs.values():
-                if isinstance(kwarg_value, str) and not kwarg_value.replace(".", "").replace("-", "").isdigit():
-                    distribution_param_names.add(kwarg_value)
-
-    return distributions, shock_distributions, distribution_param_names
+    return distributions, shock_declarations, distribution_param_names
 
 
-def _create_shock_distribution(
-    item: GCNDistribution,
-    param_distributions: SymbolDictionary,
-) -> CompositeDistribution | None:
-    """
-    Link a shock distribution to the priors of the parameters its arguments name.
-
-    A declaration such as ``epsilon[] ~ Normal(mu=0, sigma=sigma_A)`` ties the shock's ``sigma`` to the parameter
-    ``sigma_A`` and, when ``sigma_A`` has a prior, to that prior.
-
-    Parameters
-    ----------
-    item : GCNDistribution
-        The shock distribution AST node.
-    param_distributions : SymbolDictionary
-        Parameter priors, keyed by parameter name.
-
-    Returns
-    -------
-    distribution : CompositeDistribution or None
-        The linked distribution, or None when the shock is not Normal or none of its arguments name a parameter.
-    """
-    if item.dist_name != "Normal":
-        return None
-
-    fixed_params = {}
-    hyper_param_dict = {}
-    param_name_to_hyper_name = {}
-
-    for param_name, value in item.dist_kwargs.items():
-        if isinstance(value, int | float):
-            fixed_params[param_name] = float(value)
-            continue
-        if not isinstance(value, str):
-            continue
-
-        numeric_value = _parse_float(value)
-        if numeric_value is not None:
-            fixed_params[param_name] = numeric_value
-            continue
-
-        param_name_to_hyper_name[param_name] = value
-        if value in param_distributions:
-            hyper_param_dict[param_name] = param_distributions[value]
-
-    if not param_name_to_hyper_name:
-        return None
-
-    return CompositeDistribution(
-        name=item.parameter_name,
-        dist_name=item.dist_name,
-        fixed_params=fixed_params,
-        hyper_param_dict=hyper_param_dict,
-        param_name_to_hyper_name=param_name_to_hyper_name,
-    )
+def _named_distribution_params(item: GCNDistribution) -> set[str]:
+    """Return the names of the parameters a distribution's arguments refer to."""
+    return {value for value in item.dist_kwargs.values() if isinstance(value, str) and _parse_float(value) is None}
 
 
 def _parse_float(text: str) -> float | None:

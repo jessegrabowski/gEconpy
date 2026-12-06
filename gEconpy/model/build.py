@@ -27,7 +27,7 @@ from gEconpy.model.steady_state.sympy_engine import (
     system_to_steady_state,
 )
 from gEconpy.model.timing import natural_sort_key
-from gEconpy.parser.ast import GCNModel, SymbolDeclaration
+from gEconpy.parser.ast import GCNDistribution, GCNModel, SymbolDeclaration
 from gEconpy.parser.errors import GCNErrorCollection, GCNParseError
 from gEconpy.parser.formatting import ErrorFormatter
 from gEconpy.parser.loader import load_gcn_file
@@ -136,7 +136,8 @@ def model_from_gcn(
         param_dict=primitives.param_dict,
         deterministic_dict=primitives.deterministic_dict,
         calib_dict=primitives.calib_dict,
-        priors=(primitives.param_priors, primitives.shock_priors),
+        param_priors=primitives.param_priors,
+        distribution_param_names=primitives.distribution_param_names,
         symbols=_key_declarations_by_symbol(primitives),
         equation_ids=primitives.equation_ids,
         equation_labels=primitives.equation_labels,
@@ -331,7 +332,7 @@ def statespace_from_gcn(
         equations=primitives.equations,
         param_dict=primitives.param_dict,
         param_priors=primitives.param_priors,
-        shock_priors=primitives.shock_priors,
+        shock_declarations=primitives.shock_declarations,
         parameter_mapping=parameter_mapping,
         steady_state_mapping=steady_state_mapping,
         linearized_system=[A, B, C, D],
@@ -354,7 +355,7 @@ def build_report(
     variables: list[TimeAwareSymbol],
     shocks: list[TimeAwareSymbol],
     param_priors: SymbolDictionary,
-    shock_priors: SymbolDictionary,
+    shock_declarations: dict[str, GCNDistribution],
     reduced_vars: list[TimeAwareSymbol] | None,
     reduced_params: list[sp.Symbol] | None,
     singletons: list[TimeAwareSymbol] | None,
@@ -378,8 +379,8 @@ def build_report(
         Exogenous shocks.
     param_priors : SymbolDictionary
         Parameter priors.
-    shock_priors : SymbolDictionary
-        Shock priors.
+    shock_declarations : dict of str to GCNDistribution
+        Distribution declaration of each declared shock, keyed by shock name.
     reduced_vars : list of TimeAwareSymbol or None
         Variables eliminated by the ``tryreduce`` block.
     reduced_params : list of sympy Symbol or None
@@ -400,7 +401,7 @@ def build_report(
     n_calib = len(calib_dict)
     n_params = len(param_dict) + n_calib
     n_param_priors = len(param_priors)
-    n_shock_priors = len(shock_priors)
+    n_declared_shocks = len(shock_declarations)
 
     report = "Model Building Complete.\nFound:\n"
     report += f"\t{n_eq} {_pluralize('equation', n_eq)}\n"
@@ -415,7 +416,7 @@ def build_report(
         report += "\t\t\t" + ", ".join([x.name for x in singletons]) + "\n"
 
     report += f"\t{n_shock} stochastic {_pluralize('shock', n_shock)}\n"
-    report += f"\t\t {n_shock_priors} / {n_shock} {_pluralize('has', n_shock_priors)} a defined prior.\n"
+    report += f"\t\t {n_declared_shocks} / {n_shock} {_pluralize('has', n_declared_shocks)} a declared distribution.\n"
 
     report += f"\t{n_params} {_pluralize('parameter', n_params)}\n"
     if reduced_params:
@@ -580,7 +581,8 @@ class _ModelPrimitives:
     deterministic_dict: SymbolDictionary
     calib_dict: SymbolDictionary
     param_priors: SymbolDictionary
-    shock_priors: SymbolDictionary
+    shock_declarations: dict[str, GCNDistribution]
+    distribution_param_names: set[str]
     options: dict
     symbols: dict[str, SymbolDeclaration]
     equation_ids: list[str]
@@ -642,10 +644,8 @@ def _derive_model_primitives(
     )
 
     shock_names = {shock.base_name for shock in parsed.shocks}
-    param_priors, shock_priors = _split_distributions(
-        distributions=parsed.distributions,
-        shock_distributions=parsed.shock_distributions,
-        shock_names=shock_names,
+    param_priors = SymbolDictionary(
+        {name: dist for name, dist in parsed.distributions.items() if name not in shock_names}
     )
     param_dict = parsed.param_dict
 
@@ -693,7 +693,7 @@ def _derive_model_primitives(
             variables=variables,
             shocks=shocks,
             param_priors=param_priors,
-            shock_priors=shock_priors,
+            shock_declarations=parsed.shock_declarations,
             reduced_vars=reduced_vars,
             reduced_params=reduced_params,
             singletons=singletons,
@@ -714,7 +714,8 @@ def _derive_model_primitives(
         deterministic_dict=deterministic_dict,
         calib_dict=parsed.calib_dict,
         param_priors=param_priors,
-        shock_priors=shock_priors,
+        shock_declarations=parsed.shock_declarations,
+        distribution_param_names=parsed.distribution_param_names,
         options=parsed.options,
         symbols=parsed.symbols,
         equation_ids=equation_ids,
@@ -892,16 +893,6 @@ def _resolve_deterministic_params(
         del resolved[param]
 
     return resolved.to_string(), reduced_params
-
-
-def _split_distributions(
-    distributions: SymbolDictionary,
-    shock_distributions: SymbolDictionary,
-    shock_names: set[str],
-) -> tuple[SymbolDictionary, SymbolDictionary]:
-    """Partition the parsed distributions into parameter priors and shock priors."""
-    param_priors = SymbolDictionary({name: dist for name, dist in distributions.items() if name not in shock_names})
-    return param_priors, SymbolDictionary(shock_distributions)
 
 
 def _collect_distribution_atoms(

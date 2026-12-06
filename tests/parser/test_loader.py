@@ -1,7 +1,6 @@
 import pytest
 import sympy as sp
 
-from gEconpy.classes.distributions import CompositeDistribution
 from gEconpy.data.examples import get_example_gcn
 from gEconpy.exceptions import DuplicateParameterError
 from gEconpy.parser.ast import GCNBlock
@@ -225,25 +224,49 @@ class TestAstModelToPrimitives:
 
         assert excinfo.value.code == ErrorCode.E106
 
-    def test_shock_distribution_links_to_parameter_prior(self):
+    def test_shock_declarations_are_kept_with_the_parameters_they_name(self):
         source = """
         block TEST
         {
-            shocks { epsilon[] ~ Normal(mu=0, sigma=sigma_eps); eta[] ~ Normal(mu=0, sigma=0.01); };
-            identities { U[] = epsilon[] + eta[]; };
-            calibration { sigma_eps ~ HalfNormal(sigma=1) = 0.1; };
+            shocks
+            {
+                epsilon[] ~ Normal(mu=0, sigma=sigma_eps);
+                eta[] ~ Normal(mu=0, sigma=0.01);
+                nu[] ~ StudentT(nu=nu_df, mu=0, sigma=sigma_nu);
+            };
+            identities { U[] = epsilon[] + eta[] + nu[]; };
+            calibration
+            {
+                sigma_eps ~ HalfNormal(sigma=1) = 0.1;
+                nu_df = 5.0;
+                sigma_nu = 0.02;
+            };
         };
         """
         primitives = ast_model_to_primitives(quick_parse(source))
+        declarations = primitives.shock_declarations
 
-        assert list(primitives.shock_distributions) == ["epsilon"]
-        assert primitives.distribution_param_names == {"sigma_eps"}
+        assert {name: declaration.dist_name for name, declaration in declarations.items()} == {
+            "epsilon": "Normal",
+            "eta": "Normal",
+            "nu": "StudentT",
+        }
+        assert declarations["epsilon"].dist_kwargs["sigma"] == "sigma_eps"
+        assert primitives.distribution_param_names == {"sigma_eps", "nu_df", "sigma_nu"}
+        assert "sigma_eps" in primitives.distributions
 
-        composite = primitives.shock_distributions["epsilon"]
-        assert isinstance(composite, CompositeDistribution)
-        assert composite.fixed_params == {"mu": 0.0}
-        assert composite.param_name_to_hyper_name == {"sigma": "sigma_eps"}
-        assert composite.hyper_param_dict["sigma"] is primitives.distributions["sigma_eps"]
+    def test_shock_distribution_naming_an_unknown_parameter_raises(self):
+        source = """
+        block TEST
+        {
+            shocks { epsilon[] ~ Normal(mu=0, sigma=sigma_eps); };
+            identities { U[] = epsilon[]; };
+        };
+        """
+        with pytest.raises(GCNSemanticError, match="names 'sigma_eps', which is not a parameter") as excinfo:
+            ast_model_to_primitives(quick_parse(source))
+
+        assert excinfo.value.code == ErrorCode.E107
 
     @pytest.mark.parametrize("ss_name", ["Steady_State", "SteadyState", "SS", "STEADY"])
     def test_every_steady_state_block_name_is_consumed_not_solved(self, ss_name):

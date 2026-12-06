@@ -22,7 +22,6 @@ from pytensor.tensor.variable import TensorVariable
 from scipy.optimize import OptimizeResult
 
 from gEconpy.classes.containers import SteadyStateResults, SymbolDictionary
-from gEconpy.classes.distributions import CompositeDistribution
 from gEconpy.classes.perturbation_solution import (
     FirstOrderPerturbationSolution,
     SecondOrderPerturbationSolution,
@@ -138,8 +137,10 @@ class Model:
         Deterministic parameter definitions.
     calib_dict : SymbolDictionary
         Calibration equations.
-    priors : tuple
-        Prior distribution dictionaries ``(param_priors, shock_priors)``.
+    param_priors : SymbolDictionary
+        Prior distribution of each parameter that has one, keyed by parameter name.
+    distribution_param_names : set of str
+        Names of the parameters that shock distribution arguments refer to.
     is_linear : bool, optional
         Whether the model equations are already linear, so the steady state is zero and linearization is the
         identity. Default False.
@@ -180,7 +181,8 @@ class Model:
         param_dict: SymbolDictionary,
         deterministic_dict: SymbolDictionary,
         calib_dict: SymbolDictionary,
-        priors: tuple,
+        param_priors: SymbolDictionary,
+        distribution_param_names: set[str],
         is_linear: bool = False,
         mode: str | None = None,
         error_func: ERROR_FUNCTIONS = "squared",
@@ -206,8 +208,7 @@ class Model:
         self.is_linear = is_linear
         self._backward_looking = not any(x.time_index == 1 for eq in equations for x in eq.atoms(TimeAwareSymbol))
 
-        hyper_param_names = {name for prior in priors[1].values() for name in prior.param_name_to_hyper_name.values()}
-        self._hyper_params = [param for param in self._params if param.name in hyper_param_names]
+        self._hyper_params = [param for param in self._params if param.name in distribution_param_names]
         self._deterministic_params = list(deterministic_dict.to_sympy().keys())
         self._calibrated_params = list(calib_dict.to_sympy().keys())
 
@@ -218,7 +219,7 @@ class Model:
             for x in (self.variables + self.params + self.calibrated_params + self.deterministic_params + self.shocks)
         }
 
-        self._priors = priors
+        self._param_priors = param_priors
         self._default_params = param_dict.copy()
 
         self._steady_state_equations = steady_state_equations
@@ -1046,12 +1047,7 @@ class Model:
     @property
     def param_priors(self) -> dict[str, Distribution]:
         """Prior distributions of the model parameters, keyed by parameter name."""
-        return self._priors[0]
-
-    @property
-    def shock_priors(self) -> dict[str, CompositeDistribution]:
-        """Prior distributions of the model shocks, keyed by shock name."""
-        return self._priors[1]
+        return self._param_priors
 
     @property
     def steady_state_relationships(self) -> list[sp.Eq]:

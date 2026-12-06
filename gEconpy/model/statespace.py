@@ -46,12 +46,11 @@ from pytensor.graph.replace import graph_replace
 from sympytensor import as_tensor
 
 from gEconpy.classes.containers import SymbolDictionary
-from gEconpy.classes.distributions import CompositeDistribution
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol
 from gEconpy.model.perturbation import CompositionDerivatives, DROrder, _log_linear_treatment, check_bk_condition_pt
 from gEconpy.model.pruning import pruned_second_order_path, pruned_second_order_system
 from gEconpy.model.tables import group_dataset
-from gEconpy.parser.ast import variable_key
+from gEconpy.parser.ast import GCNDistribution, variable_key
 from gEconpy.parser.grammar.expressions import parse_expression
 from gEconpy.parser.transform.to_sympy import ast_to_sympy
 from gEconpy.pytensorf.block import block
@@ -96,8 +95,8 @@ class DSGEStateSpace(PyMCStateSpace):
         Default parameter values, as defined in the model file.
     param_priors : SymbolDictionary
         Preliz parameter priors, keyed by parameter name.
-    shock_priors : SymbolDictionary
-        Preliz shock priors, keyed by shock name.
+    shock_declarations : dict of str to GCNDistribution
+        Distribution declaration of each declared shock, keyed by shock name.
     parameter_mapping : dict mapping TensorVariable to TensorVariable
         Symbolic function mapping input parameters to the full vector of parameters, including deterministic
         parameters.
@@ -143,7 +142,7 @@ class DSGEStateSpace(PyMCStateSpace):
         equations: list[sp.Expr],
         param_dict: dict[str, float],
         param_priors: SymbolDictionary[str, Distribution],
-        shock_priors: SymbolDictionary[str, CompositeDistribution],
+        shock_declarations: dict[str, GCNDistribution],
         parameter_mapping: dict[pt.TensorVariable, pt.TensorVariable],
         steady_state_mapping: dict[pt.TensorVariable, pt.TensorVariable],
         linearized_system: list[pt.TensorVariable],
@@ -161,7 +160,7 @@ class DSGEStateSpace(PyMCStateSpace):
         self.equations = equations
         self.shocks = shocks
         self.param_priors = param_priors
-        self.shock_priors = shock_priors
+        self.shock_declarations = shock_declarations
         self.param_dict = param_dict
 
         self.parameter_mapping = parameter_mapping
@@ -300,9 +299,9 @@ class DSGEStateSpace(PyMCStateSpace):
 
     def _shock_sd_name(self, shock: TimeAwareSymbol) -> str:
         """Return the name the GCN file gives a shock's standard deviation, or ``sigma_<shock>`` when it gives none."""
-        shock_prior = self.shock_priors.get(shock.base_name)
-        declared = None if shock_prior is None else shock_prior.param_name_to_hyper_name.get("sigma")
-        return declared or f"sigma_{shock.base_name}"
+        declaration = self.shock_declarations.get(shock.base_name)
+        declared = None if declaration is None else declaration.dist_kwargs.get("sigma")
+        return declared if declared in self.param_dict else f"sigma_{shock.base_name}"
 
     def _selector_columns(self, name: str) -> tuple[list[int], float]:
         """
