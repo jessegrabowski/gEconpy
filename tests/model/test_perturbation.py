@@ -18,6 +18,7 @@ from gEconpy.model.perturbation import (
     linearize_model,
     log_linearized_mask,
     make_not_loglin_flags,
+    third_order_composition_derivatives,
 )
 from gEconpy.model.timing import make_all_variable_time_combinations
 from gEconpy.pytensorf.compile import compile_pytensor_function
@@ -227,8 +228,13 @@ def _compile_composition(variables, equations, shocks, dr_order, loglin_variable
     return evaluate
 
 
-def _numeric_composition(variables, equations, shocks, dr_order, values, ghx, ghu, logged):
-    """Evaluate the composed residual with sympy and numpy, independently of the PyTensor graph."""
+def _numeric_composition(variables, equations, shocks, dr_order, values, ghx, ghu, logged, second_order=None):
+    """
+    Evaluate the composed residual with sympy and numpy, independently of the PyTensor graph.
+
+    With ``second_order = (ghxx, ghxu, ghuu, ghs2)`` the policy is second order and ``w`` ends with the perturbation
+    parameter ``s``.
+    """
     lags, now, leads = make_all_variable_time_combinations(variables)
     stacked = [*lags, *now, *leads, *shocks, *(shock.step_forward() for shock in shocks)]
     others = sorted(set().union(*(eq.free_symbols for eq in equations)) - set(stacked), key=lambda s: s.name)
@@ -241,10 +247,20 @@ def _numeric_composition(variables, equations, shocks, dr_order, values, ghx, gh
     def level(deviation):
         return np.where(logged, ss * np.exp(deviation), ss + deviation)
 
+    def policy(state, shock, s):
+        deviation = ghx @ state + ghu @ shock
+        if second_order is not None:
+            ghxx, ghxu, ghuu, ghs2 = second_order
+            deviation = deviation + 0.5 * (ghxx @ state) @ state + (ghxu @ shock) @ state
+            deviation = deviation + 0.5 * (ghuu @ shock) @ shock + 0.5 * ghs2 * s**2
+        return deviation[dr_order.inv_var_order]
+
     def phi(w):
-        x, u, u_next = w[:n_states], w[n_states : n_states + n_shocks], w[n_states + n_shocks :]
-        deviation_t = (ghx @ x + ghu @ u)[dr_order.inv_var_order]
-        deviation_tp1 = (ghx @ deviation_t[state_columns] + ghu @ u_next)[dr_order.inv_var_order]
+        x, u = w[:n_states], w[n_states : n_states + n_shocks]
+        u_next = w[n_states + n_shocks : n_states + 2 * n_shocks]
+        s = w[-1] if second_order is not None else 0.0
+        deviation_t = policy(x, u, s)
+        deviation_tp1 = policy(deviation_t[state_columns], u_next, s)
         deviation_tm1 = np.zeros(len(variables))
         deviation_tm1[state_columns] = x
         arguments = [*level(deviation_tm1), *level(deviation_t), *level(deviation_tp1), *u, *u_next]
@@ -261,6 +277,18 @@ def _central_difference_hessian(phi, m, h):
             a, b = steps[i], steps[j]
             hessian[:, i, j] = (phi(a + b) - phi(a - b) - phi(b - a) + phi(-a - b)) / (4 * h * h)
     return hessian
+
+
+def _central_difference_third(phi, n_first, m, h):
+    steps = np.eye(m) * h
+    signs = np.array([[a, b, c] for a in (1, -1) for b in (1, -1) for c in (1, -1)])
+    third = np.zeros((len(phi(np.zeros(m))), n_first, m, m))
+    for i in range(n_first):
+        for j in range(m):
+            for k in range(m):
+                for a, b, c in signs:
+                    third[:, i, j, k] += a * b * c * phi(a * steps[i] + b * steps[j] + c * steps[k])
+    return third / (8 * h**3)
 
 
 class TestCompositionDerivatives:
@@ -389,6 +417,45 @@ class TestCompositionDerivatives:
         phi = _numeric_composition(variables, equations, [eps], dr_order, values, ghx, ghu, logged)
         np.testing.assert_array_equal(logged, [True, False, False])
         assert_allclose(hessian, _central_difference_hessian(phi, hessian.shape[1], h=1e-3), rtol=1e-5, atol=1e-5)
+
+    def test_third_derivative_along_a_second_order_policy_matches_central_differences(self):
+        y, z, v = TimeAwareSymbol("y", 0, positive=True), TimeAwareSymbol("z", 0), TimeAwareSymbol("v", 0)
+        eps = TimeAwareSymbol("eps", 0)
+        equations = [
+            y * z - y.set_t(-1) ** 2 - eps,
+            z**2 + v * y.set_t(1) - z.set_t(-1) + 0.4 * z.set_t(1) * eps.set_t(1) ** 2,
+            v**3 - z * v.set_t(1) + y * eps,
+        ]
+        variables, shocks = [y, z, v], [eps]
+        dr_order = DROrder.from_model(variables, equations)
+        values = {"y_ss": 2.0, "z_ss": 1.5, "v_ss": -0.8}
+        n_states = dr_order.n_state_var
+        rng = np.random.default_rng(4)
+        policy = {
+            "ghx": rng.normal(size=(3, n_states)) * 0.3,
+            "ghu": rng.normal(size=(3, 1)) * 0.3,
+            "ghxx": rng.normal(size=(3, n_states, n_states)) * 0.3,
+            "ghxu": rng.normal(size=(3, n_states, 1)) * 0.3,
+            "ghuu": rng.normal(size=(3, 1, 1)) * 0.3,
+            "ghs2": rng.normal(size=3) * 0.3,
+        }
+        policy["ghxx"] = (policy["ghxx"] + policy["ghxx"].transpose(0, 2, 1)) / 2
+
+        derivatives = third_order_composition_derivatives(
+            variables=variables, equations=equations, shocks=shocks, dr_order=dr_order, loglin_variables=[y, v]
+        )
+        inputs = [node for node in explicit_graph_inputs([derivatives.third]) if node.name]
+        third = pytensor.function(inputs, derivatives.third, mode="JAX")(
+            **{node.name: {**values, **policy}[node.name] for node in inputs}
+        )
+
+        logged = log_linearized_mask(variables, [y, v], np.array([2.0, 1.5, -0.8]))
+        second_order = (policy["ghxx"], policy["ghxu"], policy["ghuu"], policy["ghs2"])
+        phi = _numeric_composition(
+            variables, equations, shocks, dr_order, values, policy["ghx"], policy["ghu"], logged, second_order
+        )
+        expected = _central_difference_third(phi, n_first=n_states + 1, m=third.shape[2], h=2e-3)
+        assert_allclose(third, expected, rtol=1e-4, atol=1e-5)
 
 
 class TestSolvePolicyFunction:
