@@ -6,7 +6,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from gEconpy.classes.containers import SteadyStateResults
-from gEconpy.classes.perturbation_solution import FirstOrderPerturbationSolution, SecondOrderPerturbationSolution
+from gEconpy.classes.perturbation_solution import (
+    FirstOrderPerturbationSolution,
+    SecondOrderPerturbationSolution,
+    ThirdOrderPerturbationSolution,
+)
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol
 from gEconpy.exceptions import SteadyStateNotFoundError
 
@@ -224,11 +228,20 @@ def _given_or_solved(
     purpose: str,
     **solve_model_kwargs,
 ) -> "FirstOrderPerturbationSolution | np.ndarray | None":
-    """Return ``solution``, or solve ``model`` when neither ``solution`` nor ``T`` and ``R`` are given."""
+    """
+    Return ``solution``, or solve ``model`` when neither ``solution`` nor ``T`` and ``R`` are given.
+
+    A third-order solution, or a request to solve at ``order=3``, raises ``NotImplementedError`` before any solve,
+    because every consumer would read a third-order solution as its second-order part.
+    """
     if isinstance(solution, FirstOrderPerturbationSolution) and (T is not None or R is not None):
         raise ValueError("Pass either solution or T and R, not both.")
     if solution is None and T is None and R is None:
+        if solve_model_kwargs.get("order") == 3:
+            raise _third_order_error(purpose)
         return _solve_or_raise(model, purpose=purpose, **solve_model_kwargs)
+    if isinstance(solution, ThirdOrderPerturbationSolution):
+        raise _third_order_error(purpose)
     return solution
 
 
@@ -238,6 +251,10 @@ def _solve_or_raise(model: "Model", purpose: str, **solve_model_kwargs) -> First
     if not isinstance(solved, FirstOrderPerturbationSolution):
         raise _unsolved_model_error(purpose)
     return solved
+
+
+def _third_order_error(purpose: str) -> NotImplementedError:
+    return NotImplementedError(f"Cannot {purpose} a third-order solution yet. Pass a solution of order 1 or 2.")
 
 
 def _unsolved_model_error(purpose: str) -> ValueError:

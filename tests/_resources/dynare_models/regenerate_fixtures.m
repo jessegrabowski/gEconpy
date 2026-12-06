@@ -31,5 +31,20 @@ for i = 1:numel(fixture_models)
     end
 end
 
+% The third-order fixtures come from the same .mod files with stoch_simul switched to order=3, written to separate
+% files so that the second-order fixtures above are unchanged.
+third_order_models = {'basic_rbc_logvars', 'full_nk', 'one_block_1_ss_2shock'};
+
+for i = 1:numel(third_order_models)
+    model_name = third_order_models{i};
+    order3_name = [model_name '_order3'];
+    source = fileread(fullfile(model_dir, [model_name '.mod']));
+    fid = fopen(fullfile(work_dir, [order3_name '.mod']), 'w');
+    fprintf(fid, '%s', strrep(source, 'stoch_simul(order=2', 'stoch_simul(order=3'));
+    fclose(fid);
+    dynare(order3_name, 'noclearall', 'nolog');
+    save('-v7', fullfile(output_dir, [order3_name '_results.mat']), 'oo_', 'M_');
+end
+
 cd(start_dir);
 rmdir(work_dir, 's');

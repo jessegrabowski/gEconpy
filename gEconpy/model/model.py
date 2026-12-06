@@ -27,21 +27,29 @@ from gEconpy.classes.perturbation_solution import (
     FirstOrderPerturbationSolution,
     SecondOrderPerturbationSolution,
     SymbolicPerturbationSolution,
+    ThirdOrderPerturbationSolution,
 )
 from gEconpy.classes.time_aware_symbol import (
     TimeAwareSymbol,
 )
-from gEconpy.exceptions import GensysFailedException, ModelUnknownParameterError, SecondOrderSolveFailedException
+from gEconpy.exceptions import (
+    GensysFailedException,
+    ModelUnknownParameterError,
+    SecondOrderSolveFailedException,
+    ThirdOrderSolveFailedException,
+)
 from gEconpy.model.compile import compile_for_scipy, dictionary_return_wrapper, make_cache_key
 from gEconpy.model.latex import authored_expressions
 from gEconpy.model.parameters import compile_param_dict_func
 from gEconpy.model.perturbation import (
     CompositionDerivatives,
     DROrder,
+    ThirdOrderCompositionDerivatives,
     check_perturbation_solution,
     composition_derivatives,
     log_linearized_mask,
     make_not_loglin_flags,
+    third_order_composition_derivatives,
 )
 from gEconpy.model.perturbation import linearize_model as _linearize_model
 from gEconpy.model.sampling import sample_from_priors
@@ -102,6 +110,7 @@ from gEconpy.solvers.cycle_reduction import cycle_reduction_pt, solve_policy_fun
 from gEconpy.solvers.gensys import gensys_pt, interpret_gensys_output, solve_policy_function_with_gensys
 from gEconpy.solvers.second_order import solve_second_order
 from gEconpy.solvers.shared import solve_with_static_elimination
+from gEconpy.solvers.third_order import ThirdOrderTerms, solve_third_order
 from gEconpy.utilities import get_name, postprocess_optimizer_res, safe_to_ss
 
 _log = logging.getLogger(__name__)
@@ -249,9 +258,11 @@ class Model:
         self._dr_order: DROrder | None = None
         self._symbolic_linearize_cache: dict[frozenset[str], tuple] = {}
         self._second_order_cache: dict[frozenset[str], tuple] = {}
+        self._third_order_cache: dict[frozenset[str], tuple] = {}
         self._default_steady_state: dict | None = None
         self._linearize_cache: dict[int, Callable] = {}
         self._second_order_function_cache: dict[int, tuple[Callable, list[TensorVariable]]] = {}
+        self._third_order_function_cache: dict[int, tuple[Callable, list[TensorVariable]]] = {}
         self._perfect_foresight_cache: dict[tuple, Any] = {}
 
     @property
@@ -1768,6 +1779,81 @@ class Model:
 
         return self._second_order_cache[loglin_key]
 
+    def third_order_derivative_terms(
+        self,
+        log_linearize: bool = True,
+        not_loglin_variables: list[str] | None = None,
+        steady_state: dict | None = None,
+        loglin_negative_ss: bool = False,
+        verbose: bool = True,
+    ) -> tuple[ThirdOrderCompositionDerivatives, tuple[TensorVariable, ...]]:
+        r"""
+        Build the third derivatives of the model equations composed with a second-order policy, at the steady state.
+
+        The graphs are those of :func:`~gEconpy.model.perturbation.third_order_composition_derivatives`, with the
+        first- and second-order policy coefficients as inputs. They hold the third-order terms the third-order
+        solution is built from, and are cached per set of log-linearized variables.
+
+        Parameters
+        ----------
+        log_linearize : bool, optional
+            If True, log-linearize every variable whose steady state allows it. If False, leave every variable in
+            levels. Default True.
+        not_loglin_variables : list of str, optional
+            Variable names to leave in levels. Ignored if ``log_linearize`` is False. Default None.
+        steady_state : dict, optional
+            Steady-state values used to decide which variables have a non-positive steady state and so cannot be
+            log-linearized. Solved internally at the default parameters when not given. Default None.
+        loglin_negative_ss : bool, optional
+            If True, log-linearize variables with a negative steady state as well. Default False.
+        verbose : bool, optional
+            Log which variables are excluded from log-linearization. Default True.
+
+        Returns
+        -------
+        derivatives : ThirdOrderCompositionDerivatives
+            Third derivatives of the composed residual, rows in :attr:`eq_order`, with their policy and steady-state
+            input nodes.
+        param_input_nodes : tuple of TensorVariable
+            Parameter input nodes consumed by the derivative graph. Calibrated parameters are included, and take
+            their values from the steady-state solution.
+        """
+        loglin_vars = self._resolve_loglin_variables(
+            log_linearize=log_linearize,
+            not_loglin_variables=not_loglin_variables,
+            steady_state=steady_state,
+            loglin_negative_ss=loglin_negative_ss,
+            verbose=verbose,
+        )
+        loglin_key = frozenset(v.base_name for v in loglin_vars)
+
+        if loglin_key not in self._third_order_cache:
+            derivatives = third_order_composition_derivatives(
+                variables=self.variables,
+                equations=self.equations,
+                shocks=self.shocks,
+                dr_order=self.dr_order,
+                cache=self._ensure_cache(),
+                loglin_variables=loglin_vars,
+            )
+            policy_inputs = {
+                derivatives.ghx,
+                derivatives.ghu,
+                derivatives.ghxx,
+                derivatives.ghxu,
+                derivatives.ghuu,
+                derivatives.ghs2,
+            }
+            non_parameter_inputs = policy_inputs | set(derivatives.ss_inputs)
+            param_input_nodes = tuple(
+                node
+                for node in explicit_graph_inputs([derivatives.third])
+                if node.name is not None and node not in non_parameter_inputs
+            )
+            self._third_order_cache[loglin_key] = (derivatives, param_input_nodes)
+
+        return self._third_order_cache[loglin_key]
+
     def symbolic_solution(
         self,
         order: Literal[1, 2] = 1,
@@ -2138,7 +2224,7 @@ class Model:
         solver: Literal["cycle_reduction", "gensys", "backward_direct"] = "cycle_reduction",
         log_linearize: bool = True,
         not_loglin_variables: list[str] | None = None,
-        order: Literal[1, 2] = 1,
+        order: Literal[1, 2, 3] = 1,
         loglin_negative_ss: bool = False,
         steady_state: dict | None = None,
         steady_state_kwargs: dict | None = None,
@@ -2163,9 +2249,10 @@ class Model:
         not_loglin_variables : list of str, optional
             Variable names to leave in levels. Variables with a steady state at or near zero are left in levels
             automatically. Ignored if ``log_linearize`` is False. Default None.
-        order : {1, 2}, optional
+        order : {1, 2, 3}, optional
             Order of the Taylor expansion. ``order=2`` returns a
-            :class:`~gEconpy.classes.perturbation_solution.SecondOrderPerturbationSolution` and requires
+            :class:`~gEconpy.classes.perturbation_solution.SecondOrderPerturbationSolution` and ``order=3`` a
+            :class:`~gEconpy.classes.perturbation_solution.ThirdOrderPerturbationSolution`. Both require
             ``return_matrices`` to be False or unset. Models with no forward-looking variables support ``order=1``
             only. Default 1.
         loglin_negative_ss : bool, optional
@@ -2201,7 +2288,8 @@ class Model:
             :class:`~gEconpy.classes.perturbation_solution.FirstOrderPerturbationSolution`, whose ``T`` is the
             transition matrix, mapping the lagged state to the current state, and whose ``R`` is the selection
             matrix, mapping current shocks to the current state. At ``order=2`` it is a
-            :class:`~gEconpy.classes.perturbation_solution.SecondOrderPerturbationSolution`. Otherwise it is the
+            :class:`~gEconpy.classes.perturbation_solution.SecondOrderPerturbationSolution`, and at ``order=3`` a
+            :class:`~gEconpy.classes.perturbation_solution.ThirdOrderPerturbationSolution`. Otherwise it is the
             tuple ``(T, R)``. On solver failure with ``on_failure='ignore'`` it is None, or ``(None, None)`` when the
             matrices are returned.
 
@@ -2414,14 +2502,14 @@ class Model:
         """
         if on_failure not in ("error", "ignore"):
             raise ValueError(f'Parameter on_failure must be one of "error" or "ignore", found {on_failure}')
-        if order not in (1, 2):
-            raise NotImplementedError("Only first and second order perturbation are supported.")
-        if order == 2:
+        if order not in (1, 2, 3):
+            raise NotImplementedError("Only first, second and third order perturbation are supported.")
+        if order >= 2:
             if return_matrices:
-                raise ValueError("A second-order solution has no (T, R) form. Pass return_matrices=False.")
+                raise ValueError(f"An order-{order} solution has no (T, R) form. Pass return_matrices=False.")
             if self._backward_looking:
                 raise NotImplementedError(
-                    "Second-order perturbation is not available for models with no forward-looking variables."
+                    "Higher-order perturbation is not available for models with no forward-looking variables."
                 )
             return_matrices = False
         if tol is None:
@@ -2487,22 +2575,55 @@ class Model:
         if order == 1:
             return solution
 
-        ghxx, ghxu, ghuu, ghs2_operator = self._solve_second_order(
+        return self._extend_to_higher_order(
             first_order=solution,
+            order=order,
+            on_failure=on_failure,
             steady_state=ss_dict,
             parameters=self.parameters(**parameter_updates),
             log_linearize=log_linearize,
             not_loglin_variables=not_loglin_variables,
             loglin_negative_ss=loglin_negative_ss,
         )
+
+    def _extend_to_higher_order(
+        self,
+        first_order: FirstOrderPerturbationSolution,
+        order: Literal[2, 3],
+        on_failure: Literal["error", "ignore"],
+        steady_state: Mapping[str, float],
+        parameters: Mapping[str, float],
+        log_linearize: bool,
+        not_loglin_variables: list[str] | None,
+        loglin_negative_ss: bool,
+    ) -> SecondOrderPerturbationSolution | None:
+        """Solve the second- and, at ``order=3``, third-order terms around a first-order solution."""
+        solve_kwargs = {
+            "steady_state": steady_state,
+            "parameters": parameters,
+            "log_linearize": log_linearize,
+            "not_loglin_variables": not_loglin_variables,
+            "loglin_negative_ss": loglin_negative_ss,
+        }
+        ghxx, ghxu, ghuu, ghs2_operator = self._solve_second_order(first_order=first_order, **solve_kwargs)
         if not all(np.isfinite(term).all() for term in (ghxx, ghxu, ghuu, ghs2_operator)):
             if on_failure == "error":
                 raise SecondOrderSolveFailedException()
             return None
 
-        return SecondOrderPerturbationSolution.from_first_order(
-            first_order=solution, ghxx=ghxx, ghxu=ghxu, ghuu=ghuu, ghs2_operator=ghs2_operator
+        solution = SecondOrderPerturbationSolution.from_first_order(
+            first_order=first_order, ghxx=ghxx, ghxu=ghxu, ghuu=ghuu, ghs2_operator=ghs2_operator
         )
+        if order == 2:
+            return solution
+
+        third_order_terms = self._solve_third_order(second_order=solution, **solve_kwargs)
+        if not all(np.isfinite(term).all() for term in third_order_terms.values()):
+            if on_failure == "error":
+                raise ThirdOrderSolveFailedException()
+            return None
+
+        return ThirdOrderPerturbationSolution.from_second_order(second_order=solution, **third_order_terms)
 
     def _solve_second_order(
         self,
@@ -2547,6 +2668,67 @@ class Model:
         parameter_values = {**steady_state, **parameters}
         values = [steady_state[node.name] if node in ss_nodes else parameter_values[node.name] for node in inputs]
         return f_second_order(first_order.ghx, first_order.ghu, *values)
+
+    def _solve_third_order(
+        self,
+        second_order: SecondOrderPerturbationSolution,
+        steady_state: Mapping[str, float],
+        parameters: Mapping[str, float],
+        log_linearize: bool,
+        not_loglin_variables: list[str] | None,
+        loglin_negative_ss: bool,
+    ) -> dict[str, np.ndarray]:
+        """Evaluate the third-order coefficients at a second-order solution, compiling the solve on first use."""
+        graph_kwargs = {
+            "log_linearize": log_linearize,
+            "not_loglin_variables": not_loglin_variables,
+            "steady_state": steady_state,
+            "loglin_negative_ss": loglin_negative_ss,
+            "verbose": False,
+        }
+        jacobians, ss_inputs, param_inputs, _, _ = self.symbolic_linearization(**graph_kwargs)
+        derivatives, composition_params = self.third_order_derivative_terms(**graph_kwargs)
+
+        cache_key = id(derivatives.third)
+        if cache_key not in self._third_order_function_cache:
+            ghs2_operator = pt.dmatrix("ghs2_operator", shape=(len(self.variables), len(self.shocks) ** 2))
+            terms = solve_third_order(
+                jacobians=jacobians,
+                composition_third=derivatives.third,
+                ghs2=derivatives.ghs2,
+                ghx=derivatives.ghx,
+                ghu=derivatives.ghu,
+                ghs2_operator=ghs2_operator,
+                dr_order=self.dr_order,
+            )
+            policy_inputs = [
+                derivatives.ghx,
+                derivatives.ghu,
+                derivatives.ghxx,
+                derivatives.ghxu,
+                derivatives.ghuu,
+                ghs2_operator,
+            ]
+            inputs = list(dict.fromkeys([*ss_inputs, *derivatives.ss_inputs, *param_inputs, *composition_params]))
+            f_third_order = compile_pytensor_function(
+                [*policy_inputs, *inputs], list(terms), mode=self._mode, on_unused_input="ignore"
+            )
+            self._third_order_function_cache[cache_key] = (f_third_order, inputs)
+        f_third_order, inputs = self._third_order_function_cache[cache_key]
+
+        ss_nodes = set(derivatives.ss_inputs)
+        parameter_values = {**steady_state, **parameters}
+        values = [steady_state[node.name] if node in ss_nodes else parameter_values[node.name] for node in inputs]
+        terms = f_third_order(
+            second_order.ghx,
+            second_order.ghu,
+            second_order.ghxx,
+            second_order.ghxu,
+            second_order.ghuu,
+            second_order.ghs2_operator,
+            *values,
+        )
+        return dict(zip(ThirdOrderTerms._fields, terms, strict=True))
 
     def _perturbation_solution(
         self,

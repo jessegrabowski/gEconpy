@@ -1,5 +1,6 @@
 import logging
 
+from collections.abc import Callable
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -371,17 +372,204 @@ def composition_derivatives(
         loglin_variables = variables
 
     n_variables, n_shocks, n_states = len(variables), len(shocks), dr_order.n_state_var
-    var_order = dr_order.var_order
-    state_columns = var_order[dr_order.lag_positions]
 
     ghx = pt.dmatrix("ghx", shape=(n_variables, n_states))
     ghu = pt.dmatrix("ghu", shape=(n_variables, n_shocks))
     w = pt.dvector("w", shape=(n_states + 2 * n_shocks,))
     x, u, u_next = w[:n_states], w[n_states : n_states + n_shocks], w[n_states + n_shocks :]
 
-    deviation_t = (ghx @ x + ghu @ u)[dr_order.inv_var_order]
-    state_t = deviation_t[state_columns]
-    deviation_tp1 = (ghx @ state_t + ghu @ u_next)[dr_order.inv_var_order]
+    def policy(state, shock):
+        return ghx @ state + ghu @ shock
+
+    residuals, ss_inputs = _compose_with_policy(
+        variables=variables,
+        equations=equations,
+        shocks=shocks,
+        dr_order=dr_order,
+        cache=cache,
+        loglin_variables=loglin_variables,
+        policy=policy,
+        x=x,
+        u=u,
+        u_next=u_next,
+    )
+
+    n_w = w.type.shape[0]
+    first = _pushforward_along(residuals, w, pt.eye(n_w))
+    second = _pushforward_along(first, w, pt.eye(n_w))
+
+    at_steady_state = {w: pt.zeros(n_w)}
+    first, second = rewrite_pregrad(graph_replace([first, second], at_steady_state, strict=False))
+    return CompositionDerivatives(
+        jacobian=first.T, hessian=second.transpose(2, 1, 0), ghx=ghx, ghu=ghu, ss_inputs=ss_inputs
+    )
+
+
+class ThirdOrderCompositionDerivatives(NamedTuple):
+    """
+    Third derivatives of the model equations along a second-order policy, at the steady state.
+
+    Attributes
+    ----------
+    third : TensorVariable
+        Third derivative of the composed residual, of shape ``(n_eq, n_x + n_u, n_w, n_w)``. The first derivative
+        axis runs over :math:`(x, u)` only, and the other two over :math:`w = (x, u, u', s)`, with
+        ``n_w = n_state_variables + 2 * n_shocks + 1``.
+    ghx, ghu : TensorVariable
+        Inputs for the first-order policy, as in :class:`CompositionDerivatives`.
+    ghxx, ghxu, ghuu : TensorVariable
+        Inputs for the second-order policy, of shapes ``(n_variables, n_state_variables, n_state_variables)``,
+        ``(n_variables, n_state_variables, n_shocks)`` and ``(n_variables, n_shocks, n_shocks)``, rows in
+        decision-rule order.
+    ghs2 : TensorVariable
+        Input for the risk correction, of shape ``(n_variables,)``, in decision-rule order.
+    ss_inputs : list of TensorVariable
+        Steady-state value of every variable, in model order.
+    """
+
+    third: TensorVariable
+    ghx: TensorVariable
+    ghu: TensorVariable
+    ghxx: TensorVariable
+    ghxu: TensorVariable
+    ghuu: TensorVariable
+    ghs2: TensorVariable
+    ss_inputs: list[TensorVariable]
+
+
+def third_order_composition_derivatives(
+    variables: list[TimeAwareSymbol],
+    equations: list[sp.Expr],
+    shocks: list[TimeAwareSymbol],
+    dr_order: DROrder,
+    cache: dict | None = None,
+    loglin_variables: list[TimeAwareSymbol] | None = None,
+) -> ThirdOrderCompositionDerivatives:
+    r"""
+    Differentiate the model equations composed with a second-order policy three times, at the steady state.
+
+    The composed residual is that of :func:`composition_derivatives` with the policy
+
+    .. math::
+
+        g(x, u, s) = g_x x + g_u u + \tfrac{1}{2} g_{xx} (x \otimes x) + g_{xu} (x \otimes u)
+        + \tfrac{1}{2} g_{uu} (u \otimes u) + \tfrac{1}{2} g_{\sigma\sigma} s^2
+
+    at t and :math:`g(g_s(x, u, s), u', s)` at t+1, differentiated with respect to :math:`w = (x, u, u', s)`. The
+    perturbation parameter :math:`s` enters only through :math:`s^2`, so the derivatives along it carry the risk
+    correction into the third-order terms.
+
+    Parameters
+    ----------
+    variables : list of TimeAwareSymbol
+        Model variables at time t, in model order.
+    equations : list of sp.Expr
+        Model equations.
+    shocks : list of TimeAwareSymbol
+        Exogenous shocks.
+    dr_order : DROrder
+        Decision-rule ordering of ``variables`` and ``equations``.
+    cache : dict, optional
+        Sympytensor cache shared with the rest of the model's graphs. A fresh cache is created when None. Defaults to
+        None.
+    loglin_variables : list of TimeAwareSymbol, optional
+        Variables requested for log-linearization. Every variable is requested when None. Defaults to None.
+
+    Returns
+    -------
+    derivatives : ThirdOrderCompositionDerivatives
+        Third derivatives of the composed residual, rows in ``dr_order.eq_order``, and the graph inputs they take.
+    """
+    if cache is None:
+        cache = {}
+    if loglin_variables is None:
+        loglin_variables = variables
+
+    n_variables, n_shocks, n_states = len(variables), len(shocks), dr_order.n_state_var
+
+    ghx = pt.dmatrix("ghx", shape=(n_variables, n_states))
+    ghu = pt.dmatrix("ghu", shape=(n_variables, n_shocks))
+    ghxx = pt.dtensor3("ghxx", shape=(n_variables, n_states, n_states))
+    ghxu = pt.dtensor3("ghxu", shape=(n_variables, n_states, n_shocks))
+    ghuu = pt.dtensor3("ghuu", shape=(n_variables, n_shocks, n_shocks))
+    ghs2 = pt.dvector("ghs2", shape=(n_variables,))
+
+    n_w = n_states + 2 * n_shocks + 1
+    w = pt.dvector("w", shape=(n_w,))
+    x, u = w[:n_states], w[n_states : n_states + n_shocks]
+    u_next, s = w[n_states + n_shocks : -1], w[-1]
+
+    def policy(state, shock):
+        return (
+            ghx @ state
+            + ghu @ shock
+            + 0.5 * (ghxx @ state) @ state
+            + (ghxu @ shock) @ state
+            + 0.5 * (ghuu @ shock) @ shock
+            + 0.5 * ghs2 * s**2
+        )
+
+    residuals, ss_inputs = _compose_with_policy(
+        variables=variables,
+        equations=equations,
+        shocks=shocks,
+        dr_order=dr_order,
+        cache=cache,
+        loglin_variables=loglin_variables,
+        policy=policy,
+        x=x,
+        u=u,
+        u_next=u_next,
+    )
+
+    # Every third-order coefficient has at least one index in (x, u), so the last pushforward runs along those only.
+    basis = pt.eye(n_w)
+    first = _pushforward_along(residuals, w, basis)
+    second = _pushforward_along(first, w, basis)
+    third = _pushforward_along(second, w, basis[: n_states + n_shocks])
+
+    third = rewrite_pregrad(graph_replace(third, {w: pt.zeros(n_w)}, strict=False))
+    return ThirdOrderCompositionDerivatives(
+        third=third.transpose(3, 0, 1, 2),
+        ghx=ghx,
+        ghu=ghu,
+        ghxx=ghxx,
+        ghxu=ghxu,
+        ghuu=ghuu,
+        ghs2=ghs2,
+        ss_inputs=ss_inputs,
+    )
+
+
+def _compose_with_policy(
+    variables: list[TimeAwareSymbol],
+    equations: list[sp.Expr],
+    shocks: list[TimeAwareSymbol],
+    dr_order: DROrder,
+    cache: dict,
+    loglin_variables: list[TimeAwareSymbol],
+    policy: Callable[[TensorVariable, TensorVariable], TensorVariable],
+    x: TensorVariable,
+    u: TensorVariable,
+    u_next: TensorVariable,
+) -> tuple[TensorVariable, list[TensorVariable]]:
+    """
+    Substitute a policy for every time-indexed variable in the model equations.
+
+    ``policy(state, shock)`` returns the deviation of every variable from steady state, in decision-rule order.
+
+    Returns
+    -------
+    residuals : TensorVariable
+        Model residuals along the policy, in ``dr_order.eq_order``.
+    ss_inputs : list of TensorVariable
+        Steady-state value of every variable, in model order.
+    """
+    n_variables = len(variables)
+    state_columns = dr_order.var_order[dr_order.lag_positions]
+
+    deviation_t = policy(x, u)[dr_order.inv_var_order]
+    deviation_tp1 = policy(deviation_t[state_columns], u_next)[dr_order.inv_var_order]
     deviation_tm1 = pt.set_subtensor(pt.zeros(n_variables)[state_columns], x)
 
     requested = {variable.base_name for variable in loglin_variables}
@@ -410,25 +598,20 @@ def composition_derivatives(
     if unreplaced:
         raise ValueError(f"Time-indexed symbols were not replaced by the policy: {unreplaced}")
 
-    # w is short, so pushing forward along each of its unit directions is far cheaper than pulling back every residual.
-    # The directions stay on the leading axis until the graph is rewritten. A transpose applied earlier is pushed down
-    # to every leaf by the rewrites, multiplying the DimShuffle nodes.
-    n_w = w.type.shape[0]
-    basis = pt.eye(n_w)
-    tangent = w.type("tangent")
-    first = rewrite_pregrad(vectorize_graph(pushforward(residuals, w, tangent), replace={tangent: basis}))
-    # In a model linear in w the first derivative is constant, and pushforward rejects it as disconnected.
-    if w in ancestors([first]):
-        tangent = w.type("tangent")
-        second = vectorize_graph(pushforward(first, w, tangent), replace={tangent: basis})
-    else:
-        second = pt.zeros((n_w, n_w, len(equations)))
+    return residuals, ss_inputs
 
-    at_steady_state = {w: pt.zeros(n_w)}
-    first, second = rewrite_pregrad(graph_replace([first, second], at_steady_state, strict=False))
-    return CompositionDerivatives(
-        jacobian=first.T, hessian=second.transpose(2, 1, 0), ghx=ghx, ghu=ghu, ss_inputs=ss_inputs
-    )
+
+def _pushforward_along(expression: TensorVariable, w: TensorVariable, directions: TensorVariable) -> TensorVariable:
+    """Differentiate ``expression`` along each row of ``directions``, stacking the results on a new leading axis."""
+    # An expression that does not depend on w has a zero derivative, which pushforward rejects as disconnected.
+    if w not in ancestors([expression]):
+        return pt.zeros((directions.shape[0], *expression.shape))
+
+    # w is short, so pushing forward along each unit direction is far cheaper than pulling back every residual. The
+    # directions stay on the leading axis until the graph is rewritten, because a transpose applied earlier is pushed
+    # down to every leaf by the rewrites, multiplying the DimShuffle nodes.
+    tangent = w.type("tangent")
+    return rewrite_pregrad(vectorize_graph(pushforward(expression, w, tangent), replace={tangent: directions}))
 
 
 def _level(

@@ -10,7 +10,8 @@ gEconpy.classes.perturbation_solution
     FirstOrderPerturbationSolution
     SecondOrderPerturbationSolution
     SymbolicPerturbationSolution
+    ThirdOrderPerturbationSolution
 
 .. automodule:: gEconpy.classes.perturbation_solution
-    :members: FirstOrderPerturbationSolution, SecondOrderPerturbationSolution, SymbolicPerturbationSolution
+    :members: FirstOrderPerturbationSolution, SecondOrderPerturbationSolution, SymbolicPerturbationSolution, ThirdOrderPerturbationSolution
     :undoc-members:
