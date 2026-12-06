@@ -1020,6 +1020,11 @@ class Model:
         """
         return self._params
 
+    @property
+    def shock_declarations(self) -> dict[str, GCNDistribution]:
+        """Distribution declaration of each declared shock, keyed by shock name."""
+        return self._shock_declarations
+
     def shock_cov_matrix(self, **parameter_updates: float) -> np.ndarray:
         """
         Compute the covariance matrix of the shocks their declared distributions imply.

@@ -9,7 +9,12 @@ from scipy import linalg
 from gEconpy.classes.perturbation_solution import FirstOrderPerturbationSolution, SecondOrderPerturbationSolution
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol
 from gEconpy.model.pruning import compile_pruned_second_order_moments
-from gEconpy.model.statistics.validation import _given_or_solved, _maybe_solve_model, _validate_shock_options
+from gEconpy.model.statistics.validation import (
+    _given_or_solved,
+    _maybe_solve_model,
+    _shock_cov_or_declared,
+    _validate_shock_options,
+)
 
 if TYPE_CHECKING:
     from gEconpy.model.model import Model
@@ -97,8 +102,9 @@ def stationary_covariance_matrix(
 
         \Sigma = T \Sigma T^\top + R Q R^\top
 
-    where :math:`Q` is the shock covariance matrix built by :func:`build_Q_matrix`. Exactly one of ``shock_std_dict``,
-    ``shock_cov_matrix``, and ``shock_std`` must be given.
+    where :math:`Q` is the shock covariance matrix built by :func:`build_Q_matrix`. At most one of ``shock_std_dict``,
+    ``shock_cov_matrix``, and ``shock_std`` may be given. With none, :math:`Q` is the covariance the model's shock
+    declarations imply, from :meth:`~gEconpy.model.model.Model.shock_cov_matrix`.
 
     A second-order solution gives the covariance of its pruned deviations, from the linear state-space form of
     :func:`~gEconpy.model.pruning.pruned_second_order_system`.
@@ -145,6 +151,7 @@ def stationary_covariance_matrix(
         Sigma = stationary_covariance_matrix(model, shock_std=0.01, verbose=False)
         standard_deviations = np.sqrt(np.diag(Sigma))
     """
+    shock_cov_matrix = _shock_cov_or_declared(model, shock_std_dict, shock_cov_matrix, shock_std, solve_model_kwargs)
     shocks = model.shocks
     _validate_shock_options(
         shock_std_dict=shock_std_dict,
@@ -185,7 +192,8 @@ def stationary_mean(
 
     A first-order solution has a stationary mean of zero deviation, the steady state. A second-order solution's mean
     is that of its pruned deviations, which the risk correction and the variance of the shocks move away from the
-    steady state. Exactly one of ``shock_std_dict``, ``shock_cov_matrix``, and ``shock_std`` must be given.
+    steady state. At most one of ``shock_std_dict``, ``shock_cov_matrix``, and ``shock_std`` may be given, and with
+    none the shocks take the covariance their declarations imply.
 
     A log-linearized variable's deviation is a log deviation, so its mean deviation is
     :math:`E[\log y] - \log y_{ss}`, and its ``level`` is ``steady_state * exp(deviation)``, the exponential of the
@@ -227,6 +235,7 @@ def stationary_mean(
         mean = stationary_mean(model, shock_std=0.01, order=2, verbose=False)
         mean_deviation = mean["deviation"]
     """
+    shock_cov_matrix = _shock_cov_or_declared(model, shock_std_dict, shock_cov_matrix, shock_std, solve_model_kwargs)
     _validate_shock_options(
         shock_std_dict=shock_std_dict,
         shock_cov_matrix=shock_cov_matrix,
@@ -274,8 +283,9 @@ def autocovariance_matrix(
     Compute the autocovariance matrices of the solved model at lags 0 through ``n_lags - 1``.
 
     The autocovariance at lag :math:`k` is :math:`T^k \Sigma`, with :math:`\Sigma` the stationary covariance from
-    :func:`stationary_covariance_matrix`. Exactly one of ``shock_std_dict``, ``shock_cov_matrix``, and ``shock_std``
-    must be given. A second-order solution gives the autocovariances of its pruned deviations.
+    :func:`stationary_covariance_matrix`. At most one of ``shock_std_dict``, ``shock_cov_matrix``, and ``shock_std``
+    may be given, and with none the shocks take the covariance their declarations imply. A second-order solution gives
+    the autocovariances of its pruned deviations.
 
     Parameters
     ----------
@@ -322,6 +332,7 @@ def autocovariance_matrix(
         acov = autocovariance_matrix(model, shock_std=0.01, n_lags=5, verbose=False)
         capital_output = acov.sel(variable="K", variable_aux="Y")
     """
+    shock_cov_matrix = _shock_cov_or_declared(model, shock_std_dict, shock_cov_matrix, shock_std, solve_model_kwargs)
     autocovariances = _model_autocovariances(
         model,
         solution,
@@ -353,9 +364,9 @@ def autocorrelation_matrix(
     """
     Compute the autocorrelation matrices of the solved model at lags 0 through ``n_lags - 1``.
 
-    Equivalent to :func:`autocovariance_matrix` with ``correlation=True``. Exactly one of ``shock_std_dict``,
-    ``shock_cov_matrix``, and ``shock_std`` must be given. A second-order solution gives the autocorrelations of its
-    pruned deviations.
+    Equivalent to :func:`autocovariance_matrix` with ``correlation=True``. At most one of ``shock_std_dict``,
+    ``shock_cov_matrix``, and ``shock_std`` may be given, and with none the shocks take the covariance their
+    declarations imply. A second-order solution gives the autocorrelations of its pruned deviations.
 
     Parameters
     ----------
@@ -399,6 +410,7 @@ def autocorrelation_matrix(
         acorr = autocorrelation_matrix(model, shock_std=0.01, n_lags=5, verbose=False)
         output_persistence = acorr.sel(variable="Y", variable_aux="Y")
     """
+    shock_cov_matrix = _shock_cov_or_declared(model, shock_std_dict, shock_cov_matrix, shock_std, solve_model_kwargs)
     autocorrelations = _to_correlation(
         _model_autocovariances(
             model,
