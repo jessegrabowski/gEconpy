@@ -2469,7 +2469,7 @@ def data_from_prior(
     if index is None:
         index = pd.date_range(start="1980-01-01", end="2024-11-01", freq="QS-OCT")
     dummy_data = pd.DataFrame(np.nan, index=index, columns=statespace_mod.observed_states)
-    dummy_data.index.freq = dummy_data.index.inferred_freq
+    dummy_data.index = pd.DatetimeIndex(dummy_data.index, freq="infer")
 
     new_model = pymc_model.copy()
     with new_model:
@@ -2495,7 +2495,7 @@ def data_from_prior(
     data = prior_trajectories.isel(chain=0, draw=draw_idx).prior_observed
     data = data.to_dataframe().drop(columns=["chain", "draw"]).unstack("observed_state").droplevel(axis=1, level=0)
 
-    data.index.freq = data.index.inferred_freq
+    data.index = pd.DatetimeIndex(data.index, freq="infer")
     if pct_missing > 0:
         n_missing = int(data.shape[0] * pct_missing)
         for col in data:
@@ -2572,7 +2572,7 @@ def prepare_mixed_frequency_data(
     if last_obs_idx is not None:
         high_freq_data = high_freq_data.loc[:last_obs_idx]
 
-    high_freq_data.index.freq = high_freq_data.index.inferred_freq
+    high_freq_data.index = pd.DatetimeIndex(high_freq_data.index, freq="infer")
     return high_freq_data
 
 
