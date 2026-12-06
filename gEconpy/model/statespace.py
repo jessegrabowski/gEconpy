@@ -896,11 +896,16 @@ class DSGEStateSpace(PyMCStateSpace):
     def _stationary_state_covariance(
         self, transition: pt.TensorVariable, selection: pt.TensorVariable, innovation_cov: pt.TensorVariable
     ) -> pt.TensorVariable:
-        method = "direct" if self.use_direct_lyapunov else "bilinear"
-        P0 = pt.linalg.solve_discrete_lyapunov(transition, selection @ innovation_cov @ selection.T, method=method)
+        P0 = pt.linalg.solve_discrete_lyapunov(
+            transition, selection @ innovation_cov @ selection.T, method=self._lyapunov_method
+        )
         if self._stationary_covariance_is_positive_definite:
             P0 = assume(P0, positive_definite=True)
         return P0
+
+    @property
+    def _lyapunov_method(self) -> str:
+        return "direct" if self.use_direct_lyapunov else "bilinear"
 
     @property
     def _likelihood_state_positions(self) -> np.ndarray:
@@ -964,6 +969,7 @@ class DSGEStateSpace(PyMCStateSpace):
             ghs2_operator=terms.ghs2_operator,
             shock_cov=shock_cov,
             state_positions=dr_order.lag_positions,
+            lyapunov_method=self._lyapunov_method,
         )
 
         # The variable blocks of the pruned system follow the decision rule. The states follow the model's variables.
@@ -1579,7 +1585,8 @@ class DSGEStateSpace(PyMCStateSpace):
         group : str, optional
             Group of ``idata`` holding the parameter draws. Defaults to ``"posterior"``.
         compile_kwargs : dict, optional
-            Passed through to :func:`pymc.compute_deterministics`. Defaults to None.
+            Passed through to :func:`pymc.compute_deterministics`. Its ``mode`` defaults to the statespace's
+            ``mode``. Defaults to None.
 
         Returns
         -------
@@ -1604,6 +1611,7 @@ class DSGEStateSpace(PyMCStateSpace):
                 model, simulation_length=400, initial_conditions=start, steady_state_kwargs=params
             )
         """
+        compile_kwargs = {"mode": self.mode} | (compile_kwargs or {})
         draws = group_dataset(idata, group=group)
         _check_samples_have_draws(samples, draws=draws, group=group)
         # At second order only the simulating methods return model variables, on their own dimension.
@@ -1697,7 +1705,8 @@ class DSGEStateSpace(PyMCStateSpace):
             annual series from a quarterly model), set this to the aggregation period so successive lags are one
             observation apart. Defaults to 1.
         compile_kwargs : dict, optional
-            Passed through to :func:`pymc.compute_deterministics`. Defaults to None.
+            Passed through to :func:`pymc.compute_deterministics`. Its ``mode`` defaults to the statespace's
+            ``mode``. Defaults to None.
 
         Returns
         -------
@@ -1733,6 +1742,7 @@ class DSGEStateSpace(PyMCStateSpace):
             acf = ss_mod.sample_autocorrelation_matrices(posterior, n_lags=4, lag_step=4)
             print(acf.sel(state="Y", state_aux="Y").mean(["chain", "draw"]).values)
         """
+        compile_kwargs = {"mode": self.mode} | (compile_kwargs or {})
         posterior = idata.posterior if hasattr(idata, "posterior") else idata
         state_dim = OBS_STATE_DIM if observed else ALL_STATE_DIM
         aux_dim = OBS_STATE_AUX_DIM if observed else ALL_STATE_AUX_DIM
@@ -1745,9 +1755,7 @@ class DSGEStateSpace(PyMCStateSpace):
             dummy_graph.build_dummy_graph(self, coords=self.coords, dims=param_dims)
             _, _, _, _, T, Z, R, H, Q = self.unpack_statespace()
 
-            Sigma = pt.linalg.solve_discrete_lyapunov(T, R @ Q @ R.T)
-            if self._stationary_covariance_is_positive_definite:
-                Sigma = assume(Sigma, positive_definite=True)
+            Sigma = self._stationary_state_covariance(T, R, Q)
 
             T_step = pt.linalg.matrix_power(T, lag_step)
             eye = pt.eye(T.shape[0])

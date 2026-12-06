@@ -1,4 +1,5 @@
 from functools import cache
+from typing import Literal
 
 import pytensor
 import pytensor.tensor as pt
@@ -127,6 +128,7 @@ def pruned_second_order_system(
     ghs2_operator: TensorLike,
     shock_cov: TensorLike,
     state_positions: TensorLike,
+    lyapunov_method: Literal["direct", "bilinear"] = "bilinear",
 ) -> tuple[TensorVariable, TensorVariable, TensorVariable, TensorVariable]:
     r"""
     Build the pruned second-order simulation of a perturbation solution as a linear state-space system.
@@ -166,6 +168,9 @@ def pruned_second_order_system(
         Covariance of the shocks, of shape ``(n_shocks, n_shocks)``.
     state_positions : TensorVariable
         Positions of the state variables in decision-rule order.
+    lyapunov_method : {"direct", "bilinear"}, optional
+        Method of :func:`pytensor.tensor.linalg.solve_discrete_lyapunov` for the covariance of the first-order
+        states. Defaults to ``"bilinear"``.
 
     Returns
     -------
@@ -238,7 +243,9 @@ def pruned_second_order_system(
     shock_square_cov = (
         pt.einsum("ik,jl->ijkl", shock_cov, shock_cov) + pt.einsum("il,jk->ijkl", shock_cov, shock_cov)
     ).reshape((n_shocks**2, n_shocks**2))
-    state_cov = pt.linalg.solve_discrete_lyapunov(state_transition, state_impact @ shock_cov @ state_impact.T)
+    state_cov = pt.linalg.solve_discrete_lyapunov(
+        state_transition, state_impact @ shock_cov @ state_impact.T, method=lyapunov_method
+    )
     innovation_cov = pt.linalg.block_diag(
         shock_cov, shock_square_cov[shock_pairs][:, shock_pairs], pt.linalg.kron(state_cov, shock_cov)
     )
@@ -276,6 +283,7 @@ def pruned_second_order_moments(
     shock_cov: TensorLike,
     state_positions: TensorLike,
     n_lags: TensorLike,
+    lyapunov_method: Literal["direct", "bilinear"] = "bilinear",
 ) -> tuple[TensorVariable, TensorVariable]:
     r"""
     Compute the stationary mean and autocovariances of the pruned second-order deviations.
@@ -290,6 +298,9 @@ def pruned_second_order_moments(
         As in :func:`pruned_second_order_system`.
     n_lags : TensorVariable
         Number of lags, starting from lag 0.
+    lyapunov_method : {"direct", "bilinear"}, optional
+        Method of :func:`pytensor.tensor.linalg.solve_discrete_lyapunov` for both state covariances. Defaults to
+        ``"bilinear"``.
 
     Returns
     -------
@@ -301,13 +312,15 @@ def pruned_second_order_moments(
         ``(n_lags, n_variables, n_variables)``, in decision-rule order.
     """
     intercept, transition, selection, innovation_cov = pruned_second_order_system(
-        ghx, ghu, ghxx, ghxu, ghuu, ghs2_operator, shock_cov, state_positions
+        ghx, ghu, ghxx, ghxu, ghuu, ghs2_operator, shock_cov, state_positions, lyapunov_method=lyapunov_method
     )
     n_variables = pt.as_tensor(ghx).shape[0]
     n_augmented = transition.shape[0]
 
     state_mean = pt.linalg.solve(pt.eye(n_augmented) - transition, intercept)
-    state_cov = pt.linalg.solve_discrete_lyapunov(transition, selection @ innovation_cov @ selection.T)
+    state_cov = pt.linalg.solve_discrete_lyapunov(
+        transition, selection @ innovation_cov @ selection.T, method=lyapunov_method
+    )
 
     identity = pt.eye(n_variables)
     observe = pt.horizontal_stack(identity, identity, pt.zeros((n_variables, n_augmented - 2 * n_variables)))
