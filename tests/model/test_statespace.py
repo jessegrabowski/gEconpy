@@ -17,7 +17,7 @@ from numpy.testing import assert_allclose
 from pymc.model.transform.optimization import freeze_dims_and_data
 from pymc_extras.statespace.core.statespace import PyMCStateSpace
 from pymc_extras.statespace.utils.constants import ALL_STATE_DIM, LOGLIKELIHOOD_BURN_NAME, OBSERVED_DATA_NAME
-from pytensor.graph.traversal import ancestors
+from pytensor.graph.traversal import ancestors, explicit_graph_inputs
 from pytensor.tensor.variable import TensorConstant
 from scipy import stats
 
@@ -186,6 +186,17 @@ def test_a_shock_standard_deviation_takes_the_name_the_gcn_file_gives_it(gcn_fil
     assert [name for name in ss_mod.param_names if name.startswith("sigma_")] == [shock_sd_name]
 
 
+def test_state_cov_at_the_defaults_is_the_declared_shock_covariance():
+    ss_mod = load_and_cache_statespace("rbc_linearized.gcn")
+    ss_mod.configure(observed_states=["Y"], solver="gensys", verbose=False)
+    model = load_and_cache_model("rbc_linearized.gcn")
+
+    state_cov = ss_mod.ssm["state_cov"]
+    defaults = {variable: ss_mod.param_dict[variable.name] for variable in explicit_graph_inputs(state_cov)}
+
+    assert_allclose(state_cov.eval(defaults), model.shock_cov_matrix())
+
+
 def test_backward_direct_solver_produces_finite_logp():
     ss_mod = load_and_cache_statespace("sarima2_12.gcn")
     ss_mod.configure(observed_states=["x"], solver="backward_direct", verbose=False)
@@ -284,14 +295,30 @@ def test_to_pymc_skips_excluded_and_constant_priors(rbc_statespace):
 def test_full_shock_covariance_takes_one_matrix_parameter(rbc_statespace):
     rbc_statespace.configure(observed_states=["Y"], full_shock_covariance=True, solver="gensys", verbose=False)
 
+    # ``sigma_A`` appears only in the declaration of epsilon_A, which the free matrix replaces. ``sigma`` is in the
+    # equations and stays.
     assert "state_cov" in rbc_statespace.param_names
-    assert "sigma_epsilon_A" not in rbc_statespace.param_names
+    assert "sigma" in rbc_statespace.param_names
+    assert {"sigma_A", "sigma_epsilon_A"}.isdisjoint(rbc_statespace.param_names)
     assert rbc_statespace.param_dims["state_cov"] == ("shock", "shock_aux")
 
     Q = rbc_statespace.ssm["state_cov"]
     (state_cov_input,) = pm.pytensorf.inputvars([Q])
     assert state_cov_input.name == "state_cov"
     np.testing.assert_allclose(pytensor.function([state_cov_input], Q)(np.array([[0.04]])), [[0.04]])
+
+
+def test_full_shock_covariance_builds_without_parameters_only_the_shock_declarations_use(rbc_statespace):
+    rbc_statespace.configure(observed_states=["Y"], full_shock_covariance=True, solver="gensys", verbose=False)
+    data = pd.DataFrame(np.zeros((10, 1)), columns=["Y"], index=pd.date_range("2000-01-01", periods=10, freq="QS"))
+
+    with pm.Model(coords=rbc_statespace.coords) as model:
+        for name in rbc_statespace.param_names:
+            value = 1e-4 * np.eye(1) if name == "state_cov" else rbc_statespace.param_dict[name]
+            pm.Data(name, value, dims=rbc_statespace.param_dims.get(name))
+        rbc_statespace.build_statespace_graph(data)
+
+    assert np.isfinite(model.compile_logp()({}))
 
 
 @pytest.mark.filterwarnings("ignore:Provided data contains missing values and will be automatically imputed")

@@ -43,12 +43,14 @@ from pymc_extras.statespace.utils.constants import (
 )
 from pytensor.assumptions import assume
 from pytensor.graph.replace import graph_replace
+from pytensor.graph.traversal import explicit_graph_inputs
 from sympytensor import as_tensor
 
 from gEconpy.classes.containers import SymbolDictionary
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol
 from gEconpy.model.perturbation import CompositionDerivatives, DROrder, _log_linear_treatment, check_bk_condition_pt
 from gEconpy.model.pruning import pruned_second_order_path, pruned_second_order_system
+from gEconpy.model.shocks import shock_distribution, shock_variance
 from gEconpy.model.tables import group_dataset
 from gEconpy.parser.ast import GCNDistribution, variable_key
 from gEconpy.parser.grammar.expressions import parse_expression
@@ -165,9 +167,7 @@ class DSGEStateSpace(PyMCStateSpace):
 
         self.parameter_mapping = parameter_mapping
         self.steady_state_mapping = steady_state_mapping
-        # A shock's standard deviation enters only through Q, which registers it on its own.
-        shock_sd_names = {self._shock_sd_name(shock) for shock in shocks}
-        self.input_parameters = [x for x in parameter_mapping if x.name in param_dict and x.name not in shock_sd_names]
+        self.input_parameters = [x for x in parameter_mapping if x.name in param_dict]
 
         self.linearized_system = linearized_system
 
@@ -294,14 +294,16 @@ class DSGEStateSpace(PyMCStateSpace):
 
         # AssumptionFeature tags ``pt.diag(stack(...))`` as diagonal and propagates symmetric/PSD through the
         # congruence R Q R', so the compiled logp and its gradient can use Cholesky-based solves.
-        sigmas = [self.make_and_register_variable(self._shock_sd_name(shock), shape=()) for shock in self.shocks]
-        return pt.diag(pt.stack([s**2 for s in sigmas]))
+        parameters = {variable.name: variable for variable in self.input_parameters}
+        shock_cov = pt.diag(pt.stack([self._shock_variance(shock, parameters) for shock in self.shocks]))
+        return graph_replace(shock_cov, self._constant_replacements(), strict=False)
 
-    def _shock_sd_name(self, shock: TimeAwareSymbol) -> str:
-        """Return the name the GCN file gives a shock's standard deviation, or ``sigma_<shock>`` when it gives none."""
+    def _shock_variance(self, shock: TimeAwareSymbol, parameters: dict[str, pt.TensorVariable]) -> pt.TensorVariable:
+        """Return a shock's variance from its declared distribution, or from a registered ``sigma_<shock>``."""
         declaration = self.shock_declarations.get(shock.base_name)
-        declared = None if declaration is None else declaration.dist_kwargs.get("sigma")
-        return declared if declared in self.param_dict else f"sigma_{shock.base_name}"
+        if declaration is None:
+            return self.make_and_register_variable(f"sigma_{shock.base_name}", shape=()) ** 2
+        return shock_variance(shock_distribution(declaration, parameters))
 
     def _selector_columns(self, name: str) -> tuple[list[int], float]:
         """
@@ -1263,11 +1265,10 @@ class DSGEStateSpace(PyMCStateSpace):
             verbose=verbose,
         )
 
-        for variable in self.input_parameters:
-            if variable.name not in constant_params:
-                self._tensor_variable_info = self._tensor_variable_info.add(
-                    SymbolicVariable(name=variable.name, symbolic_variable=variable)
-                )
+        for variable in self._estimated_input_parameters():
+            self._tensor_variable_info = self._tensor_variable_info.add(
+                SymbolicVariable(name=variable.name, symbolic_variable=variable)
+            )
 
     @staticmethod
     def _validate_temporal_aggregation(
@@ -1313,12 +1314,10 @@ class DSGEStateSpace(PyMCStateSpace):
         Returns
         -------
         parameters : tuple of Parameter
-            Non-constant model parameters, followed by the shock covariance parameters and any measurement error
-            parameters.
+            Non-constant model parameters, followed by the shock covariance or the standard deviation of each shock
+            without a declared distribution, and any measurement error parameters.
         """
-        parameters = [
-            Parameter(name=x.name, shape=()) for x in self.input_parameters if x.name not in self.constant_parameters
-        ]
+        parameters = [Parameter(name=x.name, shape=()) for x in self._estimated_input_parameters()]
 
         if self.full_covariance:
             parameters += [
@@ -1331,7 +1330,9 @@ class DSGEStateSpace(PyMCStateSpace):
             ]
         else:
             parameters += [
-                Parameter(name=self._shock_sd_name(shock), shape=(), constraints="Positive") for shock in self.shocks
+                Parameter(name=f"sigma_{shock.base_name}", shape=(), constraints="Positive")
+                for shock in self.shocks
+                if shock.base_name not in self.shock_declarations
             ]
 
         if self.measurement_error:
@@ -1340,6 +1341,30 @@ class DSGEStateSpace(PyMCStateSpace):
             ]
 
         return tuple(parameters)
+
+    def _estimated_input_parameters(self) -> list[pt.TensorVariable]:
+        """Return the input parameters the PyMC model supplies, leaving out constants and unread parameters."""
+        # A free covariance replaces the declared one, so a parameter only the declarations use is no longer an input.
+        unread = self._shock_only_parameter_names() if self.full_covariance else set()
+        excluded = set(self.constant_parameters) | unread
+        return [variable for variable in self.input_parameters if variable.name not in excluded]
+
+    def _shock_only_parameter_names(self) -> set[str]:
+        """Return the parameters that shock declarations name and that no other model graph reads."""
+        declared = {
+            value
+            for declaration in self.shock_declarations.values()
+            for value in declaration.dist_kwargs.values()
+            if isinstance(value, str)
+        }
+        graphs = [*self.linearized_system, *self.steady_state_mapping.values()]
+        graphs += [
+            graph for intercept, coeffs in self._obs_equations.values() for graph in (intercept, *coeffs.values())
+        ]
+        if self._second_order_derivatives is not None:
+            graphs.append(self._second_order_derivatives.hessian)
+        read_elsewhere = {variable.name for variable in explicit_graph_inputs(graphs)}
+        return declared - read_elsewhere
 
     def set_shocks(self) -> tuple[Shock, ...]:
         """
