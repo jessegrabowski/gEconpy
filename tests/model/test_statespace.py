@@ -1640,6 +1640,7 @@ TWO_SHOCK_EXACT_CONFIGURATION = {
     "ss_obs_intercept": ["Y"],
     "constant_params": ["beta"],
     "full_shock_covariance": True,
+    "use_direct_lyapunov": True,
     "verbose": False,
 }
 
@@ -1668,7 +1669,7 @@ def _two_shock_pruned_moments(n_lags):
     solution = model.solve_model(order=2, verbose=False)
     mean, autocovariances = _evaluate_in_jax(
         pruned_second_order_moments,
-        {"state_positions": solution.dr_order.lag_positions, "n_lags": n_lags},
+        {"state_positions": solution.dr_order.lag_positions, "n_lags": n_lags, "lyapunov_method": "direct"},
         ghx=solution.ghx,
         ghu=solution.ghu,
         ghxx=solution.ghxx,
@@ -1695,7 +1696,11 @@ def _evaluate_with_shocks_at(ss_mod, outputs):
 def test_second_order_statespace_is_the_pruned_system_of_the_solved_model(two_shock_order_2_statespace):
     ss_mod = two_shock_order_2_statespace
     ss_mod.configure(
-        solver="scan_cycle_reduction", observed_states=["Y", "C"], measurement_error=["Y", "C"], verbose=False
+        solver="scan_cycle_reduction",
+        observed_states=["Y", "C"],
+        measurement_error=["Y", "C"],
+        use_direct_lyapunov=True,
+        verbose=False,
     )
     names = ["state_intercept", "transition", "selection", "state_cov", "initial_state", "design"]
     intercept, transition, selection, innovation_cov, initial_state, design = _evaluate_with_shocks_at(
@@ -1712,9 +1717,9 @@ def test_second_order_statespace_is_the_pruned_system_of_the_solved_model(two_sh
         "ghs2_operator": solution.ghs2_operator,
         "shock_cov": np.diag([0.01, 0.02]) ** 2,
     }
-    state_positions = {"state_positions": solution.dr_order.lag_positions}
-    expected = _evaluate_in_jax(pruned_second_order_system, state_positions, **inputs)
-    mean, _ = _evaluate_in_jax(pruned_second_order_moments, state_positions | {"n_lags": 1}, **inputs)
+    constants = {"state_positions": solution.dr_order.lag_positions, "lyapunov_method": "direct"}
+    expected = _evaluate_in_jax(pruned_second_order_system, constants, **inputs)
+    mean, _ = _evaluate_in_jax(pruned_second_order_moments, constants | {"n_lags": 1}, **inputs)
 
     # The pruned system's rows follow the decision rule, so its states are matched to the statespace's by name.
     dr_names = [solution.variable_names[i] for i in solution.dr_order.var_order]
@@ -1820,6 +1825,7 @@ def test_second_order_likelihood_of_a_linear_model_is_the_first_order_likelihood
             observed_states=["Y"],
             measurement_error=["Y"],
             constant_params="auto",
+            use_direct_lyapunov=True,
             verbose=False,
         )
         with pm.Model(coords=ss_mod.coords) as m:
@@ -1875,7 +1881,12 @@ LIKELIHOOD_REDUCTION_CASES = [
     pytest.param(
         "one_block_1_ss_2shock.gcn",
         2,
-        {"solver": "scan_cycle_reduction", "observed_states": ["Y", "C"], "measurement_error": ["Y", "C"]},
+        {
+            "solver": "scan_cycle_reduction",
+            "observed_states": ["Y", "C"],
+            "measurement_error": ["Y", "C"],
+            "use_direct_lyapunov": True,
+        },
         "JAX",
         id="second_order",
     ),
@@ -2251,7 +2262,13 @@ def test_first_order_forecasts_follow_the_start_date():
 def test_second_order_levels_refuse_filtered_states(two_shock_order_2_statespace):
     """Filtered and smoothed states at order 2 are parts of the pruned state, which have no level of their own."""
     ss_mod = two_shock_order_2_statespace
-    ss_mod.configure(solver="scan_cycle_reduction", observed_states=["Y"], measurement_error=["Y"], verbose=False)
+    ss_mod.configure(
+        solver="scan_cycle_reduction",
+        observed_states=["Y"],
+        measurement_error=["Y"],
+        use_direct_lyapunov=True,
+        verbose=False,
+    )
     calibration = dict(load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX").parameters()) | {
         "sigma_epsilon_A": 0.01,
         "sigma_epsilon_B": 0.02,
@@ -2280,6 +2297,7 @@ def test_second_order_data_from_prior_keeps_the_requested_index(two_shock_order_
         observed_states=["Y", "C"],
         measurement_error=["Y", "C"],
         constant_params="auto",
+        use_direct_lyapunov=True,
         verbose=False,
     )
     with pm.Model(coords=ss_mod.coords) as pm_mod:
@@ -2302,6 +2320,7 @@ def test_second_order_full_shock_covariance_is_over_the_structural_shocks(two_sh
         observed_states=["Y"],
         measurement_error=["Y"],
         full_shock_covariance=True,
+        use_direct_lyapunov=True,
         verbose=False,
     )
 
@@ -2323,6 +2342,7 @@ def test_second_order_observation_equation_loads_both_parts_of_a_variable(two_sh
         observed_states=["log_output"],
         measurement_error=["log_output"],
         observation_equations={"log_output": "log(Y[])"},
+        use_direct_lyapunov=True,
         verbose=False,
     )
     (design,) = _evaluate_with_shocks_at(ss_mod, [ss_mod.ssm["design"]])

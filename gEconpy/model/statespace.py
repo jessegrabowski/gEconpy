@@ -896,11 +896,16 @@ class DSGEStateSpace(PyMCStateSpace):
     def _stationary_state_covariance(
         self, transition: pt.TensorVariable, selection: pt.TensorVariable, innovation_cov: pt.TensorVariable
     ) -> pt.TensorVariable:
-        method = "direct" if self.use_direct_lyapunov else "bilinear"
-        P0 = pt.linalg.solve_discrete_lyapunov(transition, selection @ innovation_cov @ selection.T, method=method)
+        P0 = pt.linalg.solve_discrete_lyapunov(
+            transition, selection @ innovation_cov @ selection.T, method=self._lyapunov_method
+        )
         if self._stationary_covariance_is_positive_definite:
             P0 = assume(P0, positive_definite=True)
         return P0
+
+    @property
+    def _lyapunov_method(self) -> str:
+        return "direct" if self.use_direct_lyapunov else "bilinear"
 
     @property
     def _likelihood_state_positions(self) -> np.ndarray:
@@ -964,6 +969,7 @@ class DSGEStateSpace(PyMCStateSpace):
             ghs2_operator=terms.ghs2_operator,
             shock_cov=shock_cov,
             state_positions=dr_order.lag_positions,
+            lyapunov_method=self._lyapunov_method,
         )
 
         # The variable blocks of the pruned system follow the decision rule. The states follow the model's variables.
@@ -1749,9 +1755,7 @@ class DSGEStateSpace(PyMCStateSpace):
             dummy_graph.build_dummy_graph(self, coords=self.coords, dims=param_dims)
             _, _, _, _, T, Z, R, H, Q = self.unpack_statespace()
 
-            Sigma = pt.linalg.solve_discrete_lyapunov(T, R @ Q @ R.T)
-            if self._stationary_covariance_is_positive_definite:
-                Sigma = assume(Sigma, positive_definite=True)
+            Sigma = self._stationary_state_covariance(T, R, Q)
 
             T_step = pt.linalg.matrix_power(T, lag_step)
             eye = pt.eye(T.shape[0])
