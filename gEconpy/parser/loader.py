@@ -488,6 +488,13 @@ def _extract_distributions(
             distributions[item.parameter_name] = dist
 
         for item in ast_block.shock_distributions:
+            if item.initial_value is not None:
+                raise GCNSemanticError(
+                    f"The shock '{item.parameter_name}' is given the value {item.initial_value}, but a shock takes no "
+                    "value",
+                    code=ErrorCode.E108,
+                    location=item.location,
+                )
             param_names = _named_distribution_params(item)
             missing = sorted(param_names - set(param_dict))
             if missing:

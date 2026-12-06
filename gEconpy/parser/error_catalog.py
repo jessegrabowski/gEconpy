@@ -479,6 +479,18 @@ class ErrorCode(Enum):
         fixes=("Calibrate the parameter with a value, as in 'sigma_A = 0.01;'",),
     )
 
+    E108 = ErrorInfo(
+        title="Initial value on a shock declaration",
+        explanation=(
+            "'= value' gives a parameter its default value. A shock is drawn from its distribution, so it takes no "
+            "value."
+        ),
+        common_causes=("Copying a calibration prior such as 'sigma_A ~ HalfNormal(sigma=1) = 0.01' into the shocks",),
+        fixes=(
+            "Delete '= value' from the shock declaration, and give the value to a parameter the distribution names",
+        ),
+    )
+
     W001 = ErrorInfo(
         title="Unused parameter",
         explanation="A parameter is calibrated but never used in any equation.",
