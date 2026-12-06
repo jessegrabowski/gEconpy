@@ -94,10 +94,11 @@ class SecondOrderMatrices(NamedTuple):
 def extract_second_order_matrices(oo, M) -> SecondOrderMatrices:
     var_names = np.concatenate([x.item() for x in M["endo_names"]])
     dynare_order = oo["dr"]["order_var"].ravel().astype(int) - 1
-    state_idx = oo["dr"]["state_var"].ravel().astype(int) - 1
-    dr_states = [i for i in dynare_order if i in state_idx]
+    # The states are the predetermined and mixed variables, which follow the static ones in decision-rule order.
+    n_static, n_states = int(M["nstatic"]), int(M["nspred"])
+    dr_states = dynare_order[n_static : n_static + n_states]
 
-    n_variables, n_states, n_shocks = len(dynare_order), len(dr_states), oo["dr"]["ghu"].shape[1]
+    n_variables, n_shocks = len(dynare_order), oo["dr"]["ghu"].shape[1]
 
     # MATLAB's kron(P, Q) puts entry (i, j) of a column pair at column i * Q.shape[1] + j, which is the row-major
     # reshape of the folded axes.
@@ -109,6 +110,37 @@ def extract_second_order_matrices(oo, M) -> SecondOrderMatrices:
         ghuu=oo["dr"]["ghuu"].reshape(n_variables, n_shocks, n_shocks),
         ghs2=oo["dr"]["ghs2"].ravel(),
         shock_cov=np.atleast_2d(M["Sigma_e"]),
+    )
+
+
+class ThirdOrderMatrices(NamedTuple):
+    """Dynare's third-order decision rule terms, laid out like :class:`SecondOrderMatrices`."""
+
+    names: list[str]
+    state_names: list[str]
+    ghxxx: np.ndarray
+    ghxxu: np.ndarray
+    ghxuu: np.ndarray
+    ghuuu: np.ndarray
+    ghxss: np.ndarray
+    ghuss: np.ndarray
+    shock_cov: np.ndarray
+
+
+def extract_third_order_matrices(oo, M) -> ThirdOrderMatrices:
+    second_order = extract_second_order_matrices(oo, M)
+    n_variables, n_states, n_shocks = second_order.ghxu.shape
+
+    return ThirdOrderMatrices(
+        names=second_order.names,
+        state_names=second_order.state_names,
+        ghxxx=oo["dr"]["ghxxx"].reshape(n_variables, n_states, n_states, n_states),
+        ghxxu=oo["dr"]["ghxxu"].reshape(n_variables, n_states, n_states, n_shocks),
+        ghxuu=oo["dr"]["ghxuu"].reshape(n_variables, n_states, n_shocks, n_shocks),
+        ghuuu=oo["dr"]["ghuuu"].reshape(n_variables, n_shocks, n_shocks, n_shocks),
+        ghxss=oo["dr"]["ghxss"].reshape(n_variables, n_states),
+        ghuss=oo["dr"]["ghuss"].reshape(n_variables, n_shocks),
+        shock_cov=second_order.shock_cov,
     )
 
 
