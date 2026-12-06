@@ -4,6 +4,7 @@ import warnings
 from pathlib import Path
 from unittest import mock
 
+import jax
 import numpy as np
 import pandas as pd
 import pymc as pm
@@ -13,18 +14,18 @@ import pytest
 import xarray as xr
 
 from numpy.testing import assert_allclose
+from pymc.model.transform.optimization import freeze_dims_and_data
 from pymc_extras.statespace.core.statespace import PyMCStateSpace
-from pymc_extras.statespace.utils.constants import ALL_STATE_DIM
+from pymc_extras.statespace.utils.constants import ALL_STATE_DIM, LOGLIKELIHOOD_BURN_NAME, OBSERVED_DATA_NAME
 from pytensor.graph.traversal import ancestors
 from pytensor.tensor.variable import TensorConstant
 from scipy import stats
 
 from gEconpy import solve_perfect_foresight, statespace_from_gcn
 from gEconpy.model.pruning import (
-    compile_pruned_second_order_moments,
-    compile_pruned_second_order_path,
-    compile_pruned_second_order_system,
+    pruned_second_order_moments,
     pruned_second_order_path,
+    pruned_second_order_system,
 )
 from gEconpy.model.statespace import (
     DSGEStateSpace,
@@ -45,10 +46,10 @@ def rbc_statespace():
     return statespace_from_gcn(TEST_GCNS / "rbc_linearized.gcn", verbose=False)
 
 
-def _evaluate_at(ss_mod, outputs, param_values):
+def _evaluate_at(ss_mod, outputs, param_values, mode=None):
     """Compile ``outputs`` as a function of the statespace input parameters and evaluate it at ``param_values``."""
     inputs = [v for v in ss_mod.input_parameters if v.name in param_values]
-    fn = pytensor.function(inputs, outputs, on_unused_input="ignore")
+    fn = pytensor.function(inputs, outputs, on_unused_input="ignore", mode=mode)
     return fn(*[param_values[v.name] for v in inputs])
 
 
@@ -1617,13 +1618,15 @@ def test_sample_autocorrelation_matches_analytical_acf(autocorrelation_setup):
 
 @pytest.fixture(scope="module")
 def two_shock_order_2_statespace():
-    return statespace_from_gcn(TEST_GCNS / "one_block_1_ss_2shock.gcn", order=2, verbose=False)
+    return statespace_from_gcn(TEST_GCNS / "one_block_1_ss_2shock.gcn", order=2, mode="JAX", verbose=False)
 
 
 @pytest.fixture(scope="module")
 def two_shock_order_2_unjittered_statespace():
     """Build without covariance jitter, which the filter adds to every state, for exact likelihood checks."""
-    return statespace_from_gcn(TEST_GCNS / "one_block_1_ss_2shock.gcn", order=2, cov_jitter=0.0, verbose=False)
+    return statespace_from_gcn(
+        TEST_GCNS / "one_block_1_ss_2shock.gcn", order=2, cov_jitter=0.0, mode="JAX", verbose=False
+    )
 
 
 TWO_SHOCK_COV = np.array([[1e-4, 2e-5], [2e-5, 4e-4]])
@@ -1631,6 +1634,7 @@ TWO_SHOCK_ERROR_SIGMAS = {"error_sigma_Y": 0.003, "error_sigma_C": 0.002}
 
 
 TWO_SHOCK_EXACT_CONFIGURATION = {
+    "solver": "scan_cycle_reduction",
     "observed_states": ["Y", "C"],
     "measurement_error": ["Y", "C"],
     "ss_obs_intercept": ["Y"],
@@ -1641,17 +1645,30 @@ TWO_SHOCK_EXACT_CONFIGURATION = {
 
 
 def _two_shock_exact_values():
-    return dict(load_and_cache_model("one_block_1_ss_2shock.gcn").parameters()) | {
+    return dict(load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX").parameters()) | {
         "state_cov": TWO_SHOCK_COV,
         **TWO_SHOCK_ERROR_SIGMAS,
     }
 
 
+def _evaluate_in_jax(builder, constants, **arrays):
+    """
+    Evaluate a pruning graph builder at ``arrays`` in JAX mode.
+
+    The inputs carry the arrays' shapes, so the builder's shape arithmetic folds to constants that JAX can trace.
+    """
+    inputs = {name: pt.tensor(name, shape=value.shape, dtype=value.dtype) for name, value in arrays.items()}
+    compiled = pytensor.function(list(inputs.values()), builder(**inputs, **constants), mode="JAX")
+    return jax.tree.map(np.asarray, compiled(*arrays.values()))
+
+
 def _two_shock_pruned_moments(n_lags):
     """Stationary mean and autocovariances of every variable of the second-order solution, by variable name."""
-    model = load_and_cache_model("one_block_1_ss_2shock.gcn")
+    model = load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX")
     solution = model.solve_model(order=2, verbose=False)
-    mean, autocovariances = compile_pruned_second_order_moments()(
+    mean, autocovariances = _evaluate_in_jax(
+        pruned_second_order_moments,
+        {"state_positions": solution.dr_order.lag_positions, "n_lags": n_lags},
         ghx=solution.ghx,
         ghu=solution.ghu,
         ghxx=solution.ghxx,
@@ -1659,8 +1676,6 @@ def _two_shock_pruned_moments(n_lags):
         ghuu=solution.ghuu,
         ghs2_operator=solution.ghs2_operator,
         shock_cov=TWO_SHOCK_COV,
-        state_positions=solution.dr_order.lag_positions,
-        n_lags=n_lags,
     )
     dr_names = [solution.variable_names[i] for i in solution.dr_order.var_order]
     return model, dr_names, mean, autocovariances
@@ -1668,24 +1683,26 @@ def _two_shock_pruned_moments(n_lags):
 
 def _evaluate_with_shocks_at(ss_mod, outputs):
     """Evaluate ``outputs`` at the GCN parameter values and shock standard deviations of 0.01 and 0.02."""
-    values = load_and_cache_model("one_block_1_ss_2shock.gcn").parameters() | {
+    values = load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX").parameters() | {
         "sigma_epsilon_A": 0.01,
         "sigma_epsilon_B": 0.02,
     }
     names = [name for name in ss_mod.param_names if name in values]
     inputs = [ss_mod._name_to_variable[name] for name in names]
-    return pytensor.function(inputs, outputs, on_unused_input="ignore")(*[values[name] for name in names])
+    return pytensor.function(inputs, outputs, on_unused_input="ignore", mode="JAX")(*[values[name] for name in names])
 
 
 def test_second_order_statespace_is_the_pruned_system_of_the_solved_model(two_shock_order_2_statespace):
     ss_mod = two_shock_order_2_statespace
-    ss_mod.configure(observed_states=["Y", "C"], measurement_error=["Y", "C"], verbose=False)
+    ss_mod.configure(
+        solver="scan_cycle_reduction", observed_states=["Y", "C"], measurement_error=["Y", "C"], verbose=False
+    )
     names = ["state_intercept", "transition", "selection", "state_cov", "initial_state", "design"]
     intercept, transition, selection, innovation_cov, initial_state, design = _evaluate_with_shocks_at(
         ss_mod, [ss_mod.ssm[name] for name in names]
     )
 
-    solution = load_and_cache_model("one_block_1_ss_2shock.gcn").solve_model(order=2, verbose=False)
+    solution = load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX").solve_model(order=2, verbose=False)
     inputs = {
         "ghx": solution.ghx,
         "ghu": solution.ghu,
@@ -1694,10 +1711,10 @@ def test_second_order_statespace_is_the_pruned_system_of_the_solved_model(two_sh
         "ghuu": solution.ghuu,
         "ghs2_operator": solution.ghs2_operator,
         "shock_cov": np.diag([0.01, 0.02]) ** 2,
-        "state_positions": solution.dr_order.lag_positions,
     }
-    expected = compile_pruned_second_order_system()(**inputs)
-    mean, _ = compile_pruned_second_order_moments()(**inputs, n_lags=1)
+    state_positions = {"state_positions": solution.dr_order.lag_positions}
+    expected = _evaluate_in_jax(pruned_second_order_system, state_positions, **inputs)
+    mean, _ = _evaluate_in_jax(pruned_second_order_moments, state_positions | {"n_lags": 1}, **inputs)
 
     # The pruned system's rows follow the decision rule, so its states are matched to the statespace's by name.
     dr_names = [solution.variable_names[i] for i in solution.dr_order.var_order]
@@ -1716,6 +1733,7 @@ def test_second_order_statespace_is_the_pruned_system_of_the_solved_model(two_sh
     assert_allclose(design @ initial_state, mean[[dr_names.index(name) for name in ["Y", "C"]]], rtol=1e-8)
 
 
+@pytest.mark.filterwarnings("ignore:Skipping Assert:UserWarning")
 def test_second_order_likelihood_is_the_gaussian_density_of_the_stationary_moments(
     two_shock_order_2_unjittered_statespace,
 ):
@@ -1751,7 +1769,8 @@ def test_second_order_likelihood_is_the_gaussian_density_of_the_stationary_momen
             pm.Data(name, values[name], dims=ss_mod.param_dims.get(name))
         ss_mod.build_statespace_graph(frame, add_norm_check=False)
 
-    assert_allclose(m.compile_logp()({}), expected, rtol=1e-8)
+    frozen = freeze_dims_and_data(m, data=[LOGLIKELIHOOD_BURN_NAME, OBSERVED_DATA_NAME])
+    assert_allclose(frozen.compile_logp(mode="JAX")({}), expected, rtol=1e-8)
 
 
 def test_second_order_observed_autocorrelations_are_those_of_the_pruned_moments(
@@ -1781,6 +1800,7 @@ def test_second_order_observed_autocorrelations_are_those_of_the_pruned_moments(
     assert_allclose(sampled.values, expected, rtol=1e-6)
 
 
+@pytest.mark.filterwarnings("ignore:Skipping Assert:UserWarning")
 def test_second_order_likelihood_of_a_linear_model_is_the_first_order_likelihood():
     """
     A linear model has no second-order terms, so its second-order state parts stay at zero.
@@ -1795,29 +1815,38 @@ def test_second_order_likelihood_of_a_linear_model_is_the_first_order_likelihood
 
     def logp(order):
         ss_mod = statespace_from_gcn(TEST_GCNS / "rbc_linearized.gcn", order=order, cov_jitter=0.0, verbose=False)
-        ss_mod.configure(observed_states=["Y"], measurement_error=["Y"], constant_params="auto", verbose=False)
+        ss_mod.configure(
+            solver="scan_cycle_reduction",
+            observed_states=["Y"],
+            measurement_error=["Y"],
+            constant_params="auto",
+            verbose=False,
+        )
         with pm.Model(coords=ss_mod.coords) as m:
             ss_mod.to_pymc()
             pm.Gamma("sigma_epsilon_A", alpha=2, beta=100)
             pm.Gamma("error_sigma_Y", alpha=2, beta=100)
             ss_mod.build_statespace_graph(data, add_norm_check=False)
-        return m.compile_logp()(m.initial_point())
+        frozen = freeze_dims_and_data(m, data=[LOGLIKELIHOOD_BURN_NAME, OBSERVED_DATA_NAME])
+        return frozen.compile_logp(mode="JAX")(frozen.initial_point())
 
     assert_allclose(logp(order=2), logp(order=1), rtol=1e-10)
 
 
 LIKELIHOOD_REDUCTION_CASES = [
-    pytest.param("rbc_linearized.gcn", 1, {"observed_states": ["Y"]}, id="selector"),
+    pytest.param("rbc_linearized.gcn", 1, {"observed_states": ["Y"]}, None, id="selector"),
     pytest.param(
         "rbc_linearized.gcn",
         1,
         {"observed_states": ["Y"], "measurement_error": ["Y"], "solver": "cycle_reduction"},
+        None,
         id="cycle_reduction",
     ),
     pytest.param(
         "rbc_linearized.gcn",
         1,
         {"observed_states": ["Y"], "measurement_error": ["Y"], "solver": "scan_cycle_reduction"},
+        None,
         id="scan_cycle_reduction",
     ),
     pytest.param(
@@ -1829,6 +1858,7 @@ LIKELIHOOD_REDUCTION_CASES = [
             "temporal_aggregation": {"Y": "sum"},
             "aggregation_period": 4,
         },
+        None,
         id="cumulator",
     ),
     pytest.param(
@@ -1839,36 +1869,41 @@ LIKELIHOOD_REDUCTION_CASES = [
             "measurement_error": ["dY"],
             "observation_equations": {"dY": "log(Y[]) - log(Y[-1])"},
         },
+        None,
         id="lagged_observation_equation",
     ),
     pytest.param(
         "one_block_1_ss_2shock.gcn",
         2,
-        {"observed_states": ["Y", "C"], "measurement_error": ["Y", "C"]},
+        {"solver": "scan_cycle_reduction", "observed_states": ["Y", "C"], "measurement_error": ["Y", "C"]},
+        "JAX",
         id="second_order",
     ),
 ]
 
 
-@pytest.mark.parametrize(("gcn_file", "order", "configuration"), LIKELIHOOD_REDUCTION_CASES)
-def test_states_left_out_of_the_likelihood_feed_no_kept_state_or_observation(gcn_file, order, configuration):
-    ss_mod = statespace_from_gcn(TEST_GCNS / gcn_file, order=order, verbose=False)
+@pytest.mark.parametrize(("gcn_file", "order", "configuration", "mode"), LIKELIHOOD_REDUCTION_CASES)
+def test_states_left_out_of_the_likelihood_feed_no_kept_state_or_observation(gcn_file, order, configuration, mode):
+    ss_mod = statespace_from_gcn(TEST_GCNS / gcn_file, order=order, mode=mode, verbose=False)
     ss_mod.configure(constant_params="auto", verbose=False, **configuration)
 
     keep = ss_mod._likelihood_state_positions
     drop = np.setdiff1d(np.arange(ss_mod.k_states), keep)
     param_values = load_and_cache_model(gcn_file).parameters()
-    T, Z = _evaluate_at(ss_mod, [ss_mod.ssm["transition"], pt.as_tensor(ss_mod.ssm["design"])], param_values)
+    T, Z = _evaluate_at(ss_mod, [ss_mod.ssm["transition"], pt.as_tensor(ss_mod.ssm["design"])], param_values, mode=mode)
 
     assert drop.size > 0
     assert_allclose(T[np.ix_(keep, drop)], 0.0, atol=1e-12)
     assert_allclose(Z[:, drop], 0.0, atol=1e-12)
 
 
+@pytest.mark.filterwarnings("ignore:Skipping Assert:UserWarning")
 @pytest.mark.filterwarnings("ignore:Provided data contains missing values")
-@pytest.mark.parametrize(("gcn_file", "order", "configuration"), LIKELIHOOD_REDUCTION_CASES)
-def test_likelihood_over_the_observed_and_lagged_states_is_the_full_system_likelihood(gcn_file, order, configuration):
-    ss_mod = statespace_from_gcn(TEST_GCNS / gcn_file, order=order, verbose=False)
+@pytest.mark.parametrize(("gcn_file", "order", "configuration", "mode"), LIKELIHOOD_REDUCTION_CASES)
+def test_likelihood_over_the_observed_and_lagged_states_is_the_full_system_likelihood(
+    gcn_file, order, configuration, mode
+):
+    ss_mod = statespace_from_gcn(TEST_GCNS / gcn_file, order=order, mode=mode, verbose=False)
     ss_mod.configure(constant_params="auto", verbose=False, **configuration)
 
     observed = configuration["observed_states"]
@@ -1886,7 +1921,8 @@ def test_likelihood_over_the_observed_and_lagged_states_is_the_full_system_likel
                 if name not in m.named_vars:
                     pm.Gamma(name, alpha=2, beta=100, dims=ss_mod.param_dims.get(name))
             ss_mod.build_statespace_graph(data, add_norm_check=False)
-        return m.compile_fn([m.logp(), m.dlogp()])(m.initial_point())
+        frozen = freeze_dims_and_data(m, data=[LOGLIKELIHOOD_BURN_NAME, OBSERVED_DATA_NAME])
+        return frozen.compile_fn([frozen.logp(), frozen.dlogp()], mode=mode)(frozen.initial_point())
 
     reduced_logp, reduced_gradient = logp_and_gradient()
     with mock.patch.object(DSGEStateSpace, "make_likelihood", PyMCStateSpace.make_likelihood):
@@ -1965,7 +2001,7 @@ def test_second_order_configure_rejects_unsupported_setups_and_keeps_the_last_co
     two_shock_order_2_statespace, kwargs, exception, match
 ):
     ss_mod = two_shock_order_2_statespace
-    ss_mod.configure(observed_states=["C"], measurement_error=["C"], verbose=False)
+    ss_mod.configure(solver="scan_cycle_reduction", observed_states=["C"], measurement_error=["C"], verbose=False)
     configuration = (ss_mod.observed_states, ss_mod.param_names, ss_mod.k_states)
 
     with pytest.raises(exception, match=match):
@@ -2031,8 +2067,10 @@ def test_second_order_impulse_responses_are_pruned_paths_from_the_steady_state(
 
     responses = ss_mod.impulse_response_function(idata, n_steps=IRF_STEPS, progressbar=False, **irf_kwargs)["irf"]
 
-    solution = load_and_cache_model("one_block_1_ss_2shock.gcn").solve_model(order=2, verbose=False)
-    expected = compile_pruned_second_order_path()(
+    solution = load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX").solve_model(order=2, verbose=False)
+    expected = _evaluate_in_jax(
+        pruned_second_order_path,
+        {"state_positions": solution.dr_order.lag_positions},
         ghx=solution.ghx,
         ghu=solution.ghu,
         ghxx=solution.ghxx,
@@ -2040,7 +2078,6 @@ def test_second_order_impulse_responses_are_pruned_paths_from_the_steady_state(
         ghuu=solution.ghuu,
         ghs2=np.zeros(len(solution.variable_names)),
         shocks=impulse_paths,
-        state_positions=solution.dr_order.lag_positions,
     )[..., solution.dr_order.inv_var_order]
     if "orthogonalize_shocks" not in irf_kwargs:
         expected = expected[0]
@@ -2052,12 +2089,13 @@ def test_second_order_impulse_responses_are_pruned_paths_from_the_steady_state(
 
 def test_second_order_impulse_responses_need_an_impulse(two_shock_order_2_statespace):
     ss_mod = two_shock_order_2_statespace
-    ss_mod.configure(observed_states=["Y"], measurement_error=["Y"], verbose=False)
+    ss_mod.configure(solver="scan_cycle_reduction", observed_states=["Y"], measurement_error=["Y"], verbose=False)
 
     with pytest.raises(ValueError, match="no impulse to apply"):
         ss_mod.impulse_response_function(None, use_posterior_cov=False)
 
 
+@pytest.mark.filterwarnings("ignore:The RandomType SharedVariables:UserWarning")
 @pytest.mark.parametrize("group", ["prior", "posterior"])
 def test_second_order_unconditional_trajectories_are_pruned_paths_of_their_shocks(
     two_shock_order_2_unjittered_statespace, group
@@ -2071,8 +2109,10 @@ def test_second_order_unconditional_trajectories_are_pruned_paths_of_their_shock
     latent = trajectories[f"{group}_latent"].isel(chain=0)
     shocks = trajectories[f"{group}_shocks"].isel(chain=0).values
 
-    solution = load_and_cache_model("one_block_1_ss_2shock.gcn").solve_model(order=2, verbose=False)
-    expected = compile_pruned_second_order_path()(
+    solution = load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX").solve_model(order=2, verbose=False)
+    expected = _evaluate_in_jax(
+        pruned_second_order_path,
+        {"state_positions": solution.dr_order.lag_positions},
         ghx=solution.ghx,
         ghu=solution.ghu,
         ghxx=solution.ghxx,
@@ -2080,7 +2120,6 @@ def test_second_order_unconditional_trajectories_are_pruned_paths_of_their_shock
         ghuu=solution.ghuu,
         ghs2=solution.ghs2(TWO_SHOCK_COV),
         shocks=shocks[:, 1:],
-        state_positions=solution.dr_order.lag_positions,
     )[..., solution.dr_order.inv_var_order]
 
     assert np.abs(shocks[:, 1:]).min() > 0
@@ -2101,7 +2140,7 @@ FORECAST_PERIODS = 5
 def test_second_order_forecasts_are_pruned_paths_from_their_initial_state(two_shock_order_2_unjittered_statespace):
     ss_mod = two_shock_order_2_unjittered_statespace
     ss_mod.configure(**TWO_SHOCK_EXACT_CONFIGURATION | {"measurement_error": None})
-    solution = load_and_cache_model("one_block_1_ss_2shock.gcn").solve_model(order=2, verbose=False)
+    solution = load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX").solve_model(order=2, verbose=False)
     n_states = len(solution.dr_order.lag_positions)
 
     # Forecasting takes the initial state and the shocks from the draws, which pins the paths exactly.
@@ -2118,7 +2157,9 @@ def test_second_order_forecasts_are_pruned_paths_from_their_initial_state(two_sh
     latent = forecasts["forecast_latent"].isel(chain=0, draw=0)
     observed = forecasts["forecast_observed"].isel(chain=0, draw=0)
 
-    expected = pruned_second_order_path(
+    expected = _evaluate_in_jax(
+        pruned_second_order_path,
+        {"state_positions": solution.dr_order.lag_positions},
         ghx=solution.ghx,
         ghu=solution.ghu,
         ghxx=solution.ghxx,
@@ -2126,10 +2167,9 @@ def test_second_order_forecasts_are_pruned_paths_from_their_initial_state(two_sh
         ghuu=solution.ghuu,
         ghs2=solution.ghs2(TWO_SHOCK_COV),
         shocks=shocks,
-        state_positions=solution.dr_order.lag_positions,
         initial_first_order_states=initial_state[:n_states],
         initial_second_order_states=initial_state[n_states:],
-    ).eval()[..., solution.dr_order.inv_var_order]
+    )[..., solution.dr_order.inv_var_order]
     assert_allclose(latent.sel(variable=solution.variable_names).values, expected, atol=1e-12)
 
     last_date = idata.observed_data["time"].values[-1]
@@ -2142,6 +2182,7 @@ def test_second_order_forecasts_are_pruned_paths_from_their_initial_state(two_sh
     assert_allclose(observed.sel(observed_state="C"), latent.sel(variable="C"), atol=1e-12)
 
 
+@pytest.mark.filterwarnings("ignore:The RandomType SharedVariables:UserWarning")
 def test_second_order_forecasts_start_from_the_filter_output_at_the_start_date(two_shock_order_2_unjittered_statespace):
     ss_mod = two_shock_order_2_unjittered_statespace
     ss_mod.configure(**TWO_SHOCK_EXACT_CONFIGURATION)
@@ -2163,9 +2204,9 @@ def test_second_order_forecasts_start_from_the_filter_output_at_the_start_date(t
     }
 
     def sample(model, name):
-        return pm.sample_posterior_predictive(idata.posterior, var_names=[name], model=model, progressbar=False)[
-            "posterior_predictive"
-        ][name]
+        return pm.sample_posterior_predictive(
+            idata.posterior, var_names=[name], model=model, compile_kwargs={"mode": "JAX"}, progressbar=False
+        )["posterior_predictive"][name]
 
     initial_mean = sample(ss_mod._build_forecast_model(**hook_arguments), "forecast_initial_state_mean")
     full_state_mean = sample(PyMCStateSpace._build_forecast_model(ss_mod, **hook_arguments), "x0_slice")
@@ -2177,7 +2218,7 @@ def test_second_order_forecasts_start_from_the_filter_output_at_the_start_date(t
 
 def test_second_order_forecasts_refuse_scenarios(two_shock_order_2_statespace):
     ss_mod = two_shock_order_2_statespace
-    ss_mod.configure(observed_states=["Y"], measurement_error=["Y"], verbose=False)
+    ss_mod.configure(solver="scan_cycle_reduction", observed_states=["Y"], measurement_error=["Y"], verbose=False)
 
     with pytest.raises(NotImplementedError, match="Scenario forecasts are not supported at order 2"):
         ss_mod._build_forecast_model(
@@ -2210,8 +2251,8 @@ def test_first_order_forecasts_follow_the_start_date():
 def test_second_order_levels_refuse_filtered_states(two_shock_order_2_statespace):
     """Filtered and smoothed states at order 2 are parts of the pruned state, which have no level of their own."""
     ss_mod = two_shock_order_2_statespace
-    ss_mod.configure(observed_states=["Y"], measurement_error=["Y"], verbose=False)
-    calibration = dict(load_and_cache_model("one_block_1_ss_2shock.gcn").parameters()) | {
+    ss_mod.configure(solver="scan_cycle_reduction", observed_states=["Y"], measurement_error=["Y"], verbose=False)
+    calibration = dict(load_and_cache_model("one_block_1_ss_2shock.gcn", mode="JAX").parameters()) | {
         "sigma_epsilon_A": 0.01,
         "sigma_epsilon_B": 0.02,
         "error_sigma_Y": 0.01,
@@ -2234,7 +2275,13 @@ def test_second_order_levels_refuse_filtered_states(two_shock_order_2_statespace
 @pytest.mark.filterwarnings("ignore:Provided data contains missing values and will be automatically imputed")
 def test_second_order_data_from_prior_keeps_the_requested_index(two_shock_order_2_statespace):
     ss_mod = two_shock_order_2_statespace
-    ss_mod.configure(observed_states=["Y", "C"], measurement_error=["Y", "C"], constant_params="auto", verbose=False)
+    ss_mod.configure(
+        solver="scan_cycle_reduction",
+        observed_states=["Y", "C"],
+        measurement_error=["Y", "C"],
+        constant_params="auto",
+        verbose=False,
+    )
     with pm.Model(coords=ss_mod.coords) as pm_mod:
         ss_mod.to_pymc()
         for name in ["sigma_epsilon_A", "sigma_epsilon_B", "error_sigma_Y", "error_sigma_C"]:
@@ -2250,7 +2297,13 @@ def test_second_order_data_from_prior_keeps_the_requested_index(two_shock_order_
 
 def test_second_order_full_shock_covariance_is_over_the_structural_shocks(two_shock_order_2_statespace):
     ss_mod = two_shock_order_2_statespace
-    ss_mod.configure(observed_states=["Y"], measurement_error=["Y"], full_shock_covariance=True, verbose=False)
+    ss_mod.configure(
+        solver="scan_cycle_reduction",
+        observed_states=["Y"],
+        measurement_error=["Y"],
+        full_shock_covariance=True,
+        verbose=False,
+    )
 
     assert ss_mod.param_info["state_cov"]["shape"] == (2, 2)
     assert ss_mod.param_dims["state_cov"] == ("structural_shock", "structural_shock_aux")
@@ -2266,6 +2319,7 @@ def test_second_order_statespace_observes_variables_not_their_parts(two_shock_or
 def test_second_order_observation_equation_loads_both_parts_of_a_variable(two_shock_order_2_statespace):
     ss_mod = two_shock_order_2_statespace
     ss_mod.configure(
+        solver="scan_cycle_reduction",
         observed_states=["log_output"],
         measurement_error=["log_output"],
         observation_equations={"log_output": "log(Y[])"},
