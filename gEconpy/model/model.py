@@ -22,7 +22,7 @@ from pytensor.tensor.variable import TensorVariable
 from scipy.optimize import OptimizeResult
 
 from gEconpy.classes.containers import SteadyStateResults, SymbolDictionary
-from gEconpy.classes.distributions import CompositeDistribution, priors_by_sampled_name
+from gEconpy.classes.distributions import CompositeDistribution
 from gEconpy.classes.perturbation_solution import (
     FirstOrderPerturbationSolution,
     SecondOrderPerturbationSolution,
@@ -133,9 +133,7 @@ class Model:
     ss_solution_dict : SymbolDictionary
         Analytically known steady-state solutions.
     param_dict : SymbolDictionary
-        Free parameter names and default values.
-    hyper_param_dict : SymbolDictionary
-        Shock distribution hyperparameters.
+        Free parameter names and default values, including the parameters of the shock distributions.
     deterministic_dict : SymbolDictionary
         Deterministic parameter definitions.
     calib_dict : SymbolDictionary
@@ -180,7 +178,6 @@ class Model:
         steady_state_equations: list[sp.Expr],
         ss_solution_dict: SymbolDictionary,
         param_dict: SymbolDictionary,
-        hyper_param_dict: SymbolDictionary,
         deterministic_dict: SymbolDictionary,
         calib_dict: SymbolDictionary,
         priors: tuple,
@@ -209,7 +206,8 @@ class Model:
         self.is_linear = is_linear
         self._backward_looking = not any(x.time_index == 1 for eq in equations for x in eq.atoms(TimeAwareSymbol))
 
-        self._hyper_params = list(hyper_param_dict.to_sympy().keys())
+        hyper_param_names = {name for prior in priors[1].values() for name in prior.param_name_to_hyper_name.values()}
+        self._hyper_params = [param for param in self._params if param.name in hyper_param_names]
         self._deterministic_params = list(deterministic_dict.to_sympy().keys())
         self._calibrated_params = list(calib_dict.to_sympy().keys())
 
@@ -401,8 +399,7 @@ class Model:
         Build the model's parameters as table data, for a paper's calibration table.
 
         Each row carries the parameter's rendered symbol, its declared ``name`` and ``source``, its value and
-        its prior. A calibrated parameter is solved for rather than set, so it has no value, and nor does a
-        shock's standard deviation, which is estimated.
+        its prior. A calibrated parameter is solved for rather than set, so it has no value.
 
         Returns
         -------
@@ -413,7 +410,7 @@ class Model:
         render_name = DIALECTS[markup].render_name
         declarations = self._declarations_by_name()
         values = self.parameters().to_string()
-        priors = priors_by_sampled_name(self.param_priors.to_string(), self.shock_priors)
+        priors = self.param_priors.to_string()
 
         return CalibrationTable(
             prior_stats=prior_stats,
@@ -487,7 +484,7 @@ class Model:
         render_name = DIALECTS[markup].render_name
         declarations = self._declarations_by_name()
         values = self.parameters().to_string()
-        priors = priors_by_sampled_name(self.param_priors.to_string(), self.shock_priors)
+        priors = self.param_priors.to_string()
 
         if idata is None:
             if var_names or diagnostics:

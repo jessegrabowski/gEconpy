@@ -918,13 +918,13 @@ def test_all_exports_every_public_function():
 def test_plot_priors_plots_all_priors(ss_mod):
     fig = plot_priors(ss_mod)
     titles = [ax.get_title() for ax in fig.axes]
-    assert len(titles) == len(ss_mod.shock_priors | ss_mod.param_priors)
+    assert len(titles) == len(ss_mod.param_priors)
 
 
 def test_plot_priors_accepts_model(rbc_model):
     fig = plot_priors(rbc_model)
     titles = [ax.get_title().split("\n")[0] for ax in fig.axes]
-    assert titles == [*rbc_model.param_priors, "sigma_A"]
+    assert titles == list(rbc_model.param_priors)
 
 
 @pytest.mark.parametrize("var_names", [["alpha"], ["alpha", "beta", "rho_A"]], ids=["one", "three"])

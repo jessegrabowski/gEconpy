@@ -164,18 +164,13 @@ def test_logp_gradient_through_static_elimination_matches_finite_differences():
 def test_to_pymc_creates_rvs_for_priors(gcn_file):
     ss_mod = load_and_cache_statespace(gcn_file)
     # A model declaring no priors satisfies both assertions below without exercising anything.
-    assert ss_mod.param_priors or ss_mod.shock_priors, f"{gcn_file} declares no priors"
+    assert ss_mod.param_priors, f"{gcn_file} declares no priors"
 
     with pm.Model() as m:
         ss_mod.to_pymc()
     rv_names = {rv.name for rv in m.free_RVs}
 
     assert set(ss_mod.param_priors.keys()) <= rv_names
-
-    hyper_prior_names = {
-        name for dist in ss_mod.shock_priors.values() for name in dist.param_name_to_hyper_name.values()
-    }
-    assert hyper_prior_names <= rv_names
 
 
 @pytest.mark.parametrize(

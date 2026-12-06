@@ -134,7 +134,6 @@ def model_from_gcn(
         ss_definitions=primitives.ss_definitions,
         ss_solver_calls=primitives.ss_solver_calls,
         param_dict=primitives.param_dict,
-        hyper_param_dict=primitives.hyper_param_dict,
         deterministic_dict=primitives.deterministic_dict,
         calib_dict=primitives.calib_dict,
         priors=(primitives.param_priors, primitives.shock_priors),
@@ -332,7 +331,6 @@ def statespace_from_gcn(
         equations=primitives.equations,
         param_dict=primitives.param_dict,
         param_priors=primitives.param_priors,
-        hyper_param_dict=primitives.hyper_param_dict,
         shock_priors=primitives.shock_priors,
         parameter_mapping=parameter_mapping,
         steady_state_mapping=steady_state_mapping,
@@ -568,41 +566,6 @@ def check_for_extra_params(
         warnings.warn(ExtraParameterWarning(extras), stacklevel=2)
 
 
-def split_out_hyper_params(
-    param_dict: SymbolDictionary,
-    shock_prior: SymbolDictionary,
-) -> tuple[SymbolDictionary, SymbolDictionary]:
-    """
-    Move the hyper-parameters of the shock priors out of the parameter dictionary.
-
-    A hyper-parameter is a parameter that defines a shock prior, such as the standard deviation of an AR(1) shock.
-
-    Parameters
-    ----------
-    param_dict : SymbolDictionary
-        Initial parameter values.
-    shock_prior : SymbolDictionary
-        Shock priors, keyed by shock name.
-
-    Returns
-    -------
-    param_dict : SymbolDictionary
-        Parameter values with the hyper-parameters removed.
-    hyper_param_dict : SymbolDictionary
-        The hyper-parameters and their values.
-    """
-    free_params = param_dict.copy()
-    hyper_param_dict = SymbolDictionary()
-
-    hyper_param_names = [name for dist in shock_prior.values() for name in dist.param_name_to_hyper_name.values()]
-    for name in hyper_param_names:
-        if name in free_params:
-            del free_params[name]
-            hyper_param_dict[name] = param_dict[name]
-
-    return free_params, hyper_param_dict
-
-
 @dataclass(frozen=True)
 class _ModelPrimitives:
     variables: list[TimeAwareSymbol]
@@ -614,7 +577,6 @@ class _ModelPrimitives:
     ss_definitions: dict[sp.Expr, sp.Expr]
     ss_solver_calls: dict[TimeAwareSymbol, SteadyStateSolve]
     param_dict: SymbolDictionary
-    hyper_param_dict: SymbolDictionary
     deterministic_dict: SymbolDictionary
     calib_dict: SymbolDictionary
     param_priors: SymbolDictionary
@@ -685,7 +647,7 @@ def _derive_model_primitives(
         shock_distributions=parsed.shock_distributions,
         shock_names=shock_names,
     )
-    param_dict, hyper_param_dict = split_out_hyper_params(parsed.param_dict, shock_priors)
+    param_dict = parsed.param_dict
 
     ss_solution_dict = simplify_provided_ss_equations(parsed.ss_solution_dict, variables)
     # Evaluating Eq computes lhs - rhs, which re-evaluates the unevaluated steady-state trees at exponential cost.
@@ -749,7 +711,6 @@ def _derive_model_primitives(
         ss_definitions=parsed.ss_definitions,
         ss_solver_calls=parsed.ss_solver_calls,
         param_dict=param_dict,
-        hyper_param_dict=hyper_param_dict,
         deterministic_dict=deterministic_dict,
         calib_dict=parsed.calib_dict,
         param_priors=param_priors,
@@ -785,7 +746,6 @@ def _key_declarations_by_symbol(primitives: "_ModelPrimitives") -> SymbolDiction
             symbol.name: symbol
             for store in (
                 primitives.param_dict,
-                primitives.hyper_param_dict,
                 primitives.deterministic_dict,
                 primitives.calib_dict,
             )
@@ -940,17 +900,8 @@ def _split_distributions(
     shock_names: set[str],
 ) -> tuple[SymbolDictionary, SymbolDictionary]:
     """Partition the parsed distributions into parameter priors and shock priors."""
-    shock_priors = SymbolDictionary(shock_distributions)
-    shock_hyper_param_names = {
-        name for dist in shock_priors.values() for name in dist.param_name_to_hyper_name.values()
-    }
-
-    param_priors = SymbolDictionary()
-    for name, dist in distributions.items():
-        if name not in shock_names and name not in shock_hyper_param_names:
-            param_priors[name] = dist
-
-    return param_priors, shock_priors
+    param_priors = SymbolDictionary({name: dist for name, dist in distributions.items() if name not in shock_names})
+    return param_priors, SymbolDictionary(shock_distributions)
 
 
 def _collect_distribution_atoms(

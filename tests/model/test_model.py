@@ -126,6 +126,16 @@ def test_deterministic_model_parameters():
     assert model.parameters(**params) == params
 
 
+def test_a_shock_standard_deviation_is_a_parameter_with_its_prior():
+    """``rbc_linearized`` writes ``epsilon_A[] ~ Normal(mu=0, sigma=sigma_A)`` and gives ``sigma_A`` a prior."""
+    model = load_and_cache_model("rbc_linearized.gcn")
+
+    assert model.parameters()["sigma_A"] == 0.01
+    assert model.parameters(sigma_A=0.02)["sigma_A"] == 0.02
+    assert "sigma_A" in model.param_priors
+    assert [param.name for param in model.hyper_params] == ["sigma_A"]
+
+
 def test_unknown_parameter_update_raises():
     model = load_and_cache_model("one_block_1_ss.gcn")
 

@@ -24,7 +24,6 @@ from matplotlib.ticker import Formatter, StrMethodFormatter
 from scipy import stats
 from xarray_einstats.linalg import diagonal as xr_diagonal
 
-from gEconpy.classes.distributions import priors_by_sampled_name
 from gEconpy.model.model import Model
 from gEconpy.model.statespace import DSGEStateSpace
 from gEconpy.model.statistics import check_bk_condition, eigenvalue_sensitivity
@@ -1462,7 +1461,7 @@ def plot_priors(
         model = model_from_gcn(get_example_gcn("RBC"), verbose=False)
         fig = plot_priors(model, n_cols=3)
     """
-    priors = priors_by_sampled_name(model.param_priors, model.shock_priors)
+    priors = dict(model.param_priors)
 
     if var_names is not None:
         for name in var_names:
@@ -1478,9 +1477,7 @@ def plot_priors(
     fig = plt.figure(figsize=figsize, dpi=dpi, layout="constrained")
     gs, locs = prepare_gridspec_figure(n_cols=n_cols, n_plots=n_params, figure=fig)
 
-    all_params = (
-        (model.param_dict | model.hyper_param_dict) if isinstance(model, DSGEStateSpace) else model.parameters()
-    )
+    all_params = model.param_dict if isinstance(model, DSGEStateSpace) else model.parameters()
 
     for (name, prior), loc in zip(priors.items(), locs, strict=True):
         axis = fig.add_subplot(gs[loc])

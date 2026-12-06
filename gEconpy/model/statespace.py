@@ -94,8 +94,6 @@ class DSGEStateSpace(PyMCStateSpace):
         Equations in the model.
     param_dict : dict mapping str to float
         Default parameter values, as defined in the model file.
-    hyper_param_dict : dict mapping str to float
-        Default hyperparameter values, as defined in the model file.
     param_priors : SymbolDictionary
         Preliz parameter priors, keyed by parameter name.
     shock_priors : SymbolDictionary
@@ -144,7 +142,6 @@ class DSGEStateSpace(PyMCStateSpace):
         shocks: list[TimeAwareSymbol],
         equations: list[sp.Expr],
         param_dict: dict[str, float],
-        hyper_param_dict: dict[str, float],
         param_priors: SymbolDictionary[str, Distribution],
         shock_priors: SymbolDictionary[str, CompositeDistribution],
         parameter_mapping: dict[pt.TensorVariable, pt.TensorVariable],
@@ -166,11 +163,12 @@ class DSGEStateSpace(PyMCStateSpace):
         self.param_priors = param_priors
         self.shock_priors = shock_priors
         self.param_dict = param_dict
-        self.hyper_param_dict = hyper_param_dict
 
         self.parameter_mapping = parameter_mapping
         self.steady_state_mapping = steady_state_mapping
-        self.input_parameters = [x for x in parameter_mapping if x.name in param_dict]
+        # A shock's standard deviation enters only through Q, which registers it on its own.
+        shock_sd_names = {self._shock_sd_name(shock) for shock in shocks}
+        self.input_parameters = [x for x in parameter_mapping if x.name in param_dict and x.name not in shock_sd_names]
 
         self.linearized_system = linearized_system
 
@@ -471,7 +469,7 @@ class DSGEStateSpace(PyMCStateSpace):
         expression = ast_to_sympy(ast, assumptions=assumptions)
 
         var_names = {v.base_name for v in self.variables}
-        param_names = set(self.param_dict) | set(self.hyper_param_dict)
+        param_names = set(self.param_dict)
 
         for symbol in expression.free_symbols:
             if not isinstance(symbol, TimeAwareSymbol):
@@ -2398,11 +2396,6 @@ class DSGEStateSpace(PyMCStateSpace):
                 if prior in skip:
                     continue
                 dist.to_pymc(name=prior)
-
-            for prior, dist in self.shock_priors.items():
-                if prior in skip:
-                    continue
-                dist.to_pymc()
 
 
 def data_from_prior(
