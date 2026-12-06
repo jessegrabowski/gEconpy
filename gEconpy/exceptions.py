@@ -279,6 +279,16 @@ class SecondOrderSolveFailedException(ValueError):
         )
 
 
+class ThirdOrderSolveFailedException(ValueError):
+    """Raised when the third-order perturbation solve returns non-finite coefficients."""
+
+    def __init__(self):
+        super().__init__(
+            "The third-order perturbation solve returned non-finite coefficients. A generalized Sylvester equation "
+            "for ghxxx or ghxss did not converge, or a coefficient matrix of the solve is singular."
+        )
+
+
 class TypstPrintError(ValueError):
     """Raised when an expression contains a node the Typst printer has no rendering for."""
 

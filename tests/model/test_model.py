@@ -17,7 +17,11 @@ from pytensor.graph.traversal import explicit_graph_inputs
 from scipy import linalg
 
 from gEconpy.classes.containers import SymbolDictionary
-from gEconpy.classes.perturbation_solution import FirstOrderPerturbationSolution, SecondOrderPerturbationSolution
+from gEconpy.classes.perturbation_solution import (
+    FirstOrderPerturbationSolution,
+    SecondOrderPerturbationSolution,
+    ThirdOrderPerturbationSolution,
+)
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol
 from gEconpy.exceptions import (
     GensysFailedException,
@@ -57,6 +61,7 @@ from tests._resources.expected_matrices import expected_linearization_result
 from tests._resources.load_dynare import (
     extract_dr_partition,
     extract_second_order_matrices,
+    extract_third_order_matrices,
     load_dynare_outputs,
     read_dynare_output,
 )
@@ -862,28 +867,72 @@ def test_solve_matches_dynare_second_order(gcn_name, dynare_name, log_linearize)
     assert_allclose(solution.ghs2(dynare.shock_cov), dynare.ghs2[rows], atol=1e-10)
 
 
-def test_second_order_solution_uses_parameter_updates(tmp_path):
+def test_higher_order_solution_uses_parameter_updates(tmp_path):
     source = (TEST_GCNS / "one_block_1_ss.gcn").read_text()
     assert "beta  ~ Beta(alpha=1, beta=1) = 0.99;" in source, "one_block_1_ss.gcn changed; update the replacement"
     gcn_path = tmp_path / "one_block_1_ss_beta.gcn"
     gcn_path.write_text(
         source.replace("beta  ~ Beta(alpha=1, beta=1) = 0.99;", "beta  ~ Beta(alpha=1, beta=1) = 0.95;")
     )
-    solve_kwargs = {"order": 2, "verbose": False, "steady_state_kwargs": {"progressbar": False}}
+    solve_kwargs = {"order": 3, "verbose": False, "steady_state_kwargs": {"progressbar": False}}
 
-    updated = load_and_cache_model("one_block_1_ss.gcn").solve_model(beta=0.95, **solve_kwargs)
-    declared = model_from_gcn(gcn_path, verbose=False).solve_model(**solve_kwargs)
+    updated = load_and_cache_model("one_block_1_ss.gcn", mode="JAX").solve_model(beta=0.95, **solve_kwargs)
+    declared = model_from_gcn(gcn_path, verbose=False, mode="JAX").solve_model(**solve_kwargs)
 
     assert_allclose(updated.ghxx, declared.ghxx, atol=1e-10)
     assert_allclose(updated.ghs2_operator, declared.ghs2_operator, atol=1e-12)
+    assert_allclose(updated.ghxxx, declared.ghxxx, atol=1e-8)
+    assert_allclose(updated.ghxss_operator, declared.ghxss_operator, atol=1e-8)
+    assert_allclose(updated.ghuss_operator, declared.ghuss_operator, atol=1e-8)
 
 
-def test_second_order_terms_of_a_linear_model_solution_are_zero():
-    model = load_and_cache_model("rbc_linearized.gcn")
+@pytest.mark.parametrize(
+    ("gcn_name", "dynare_name", "log_linearize"),
+    [
+        ("one_block_1_ss_2shock", "one_block_1_ss_2shock", False),
+        ("basic_rbc", "basic_rbc_logvars", True),
+        pytest.param("full_nk", "full_nk", False, marks=pytest.mark.include_nk),
+    ],
+    ids=["one_block_1_ss_2shock", "basic_rbc_logvars", "full_nk"],
+)
+def test_solve_matches_dynare_third_order(gcn_name, dynare_name, log_linearize):
+    model = load_and_cache_model(gcn_name + ".gcn", mode="JAX")
 
-    solution = model.solve_model(order=2, verbose=False)
+    solution = model.solve_model(
+        order=3, log_linearize=log_linearize, verbose=False, steady_state_kwargs={"progressbar": False}
+    )
 
-    for term in (solution.ghxx, solution.ghxu, solution.ghuu, solution.ghs2_operator):
+    dynare = extract_third_order_matrices(*read_dynare_output(dynare_name + "_order3"))
+    prefix = "LOG_" if log_linearize else ""
+    names = [prefix + model.variables[i].base_name for i in model.dr_order.var_order]
+    rows = [dynare.names.index(name) for name in names]
+    states = [dynare.state_names.index(names[i]) for i in model.dr_order.lag_positions]
+    state_grid = np.ix_(rows, states, states, states)
+
+    assert isinstance(solution, ThirdOrderPerturbationSolution)
+    assert_allclose(solution.ghxxx, dynare.ghxxx[state_grid], atol=1e-8)
+    assert_allclose(solution.ghxxu, dynare.ghxxu[rows][:, states][:, :, states], atol=1e-8)
+    assert_allclose(solution.ghxuu, dynare.ghxuu[rows][:, states], atol=1e-8)
+    assert_allclose(solution.ghuuu, dynare.ghuuu[rows], atol=1e-8)
+    assert_allclose(solution.ghxss(dynare.shock_cov), dynare.ghxss[rows][:, states], atol=1e-10)
+    assert_allclose(solution.ghuss(dynare.shock_cov), dynare.ghuss[rows], atol=1e-10)
+
+
+def test_higher_order_terms_of_a_linear_model_solution_are_zero():
+    model = load_and_cache_model("rbc_linearized.gcn", mode="JAX")
+
+    solution = model.solve_model(order=3, verbose=False)
+
+    second_order = (solution.ghxx, solution.ghxu, solution.ghuu, solution.ghs2_operator)
+    third_order = (
+        solution.ghxxx,
+        solution.ghxxu,
+        solution.ghxuu,
+        solution.ghuuu,
+        solution.ghxss_operator,
+        solution.ghuss_operator,
+    )
+    for term in (*second_order, *third_order):
         assert_allclose(term, 0)
 
 
@@ -918,11 +967,11 @@ def test_symbolic_solution_needs_an_analytic_steady_state():
     [
         ("backward_var.gcn", {"order": 2}, NotImplementedError, "no forward-looking variables"),
         ("one_block_1_ss.gcn", {"order": 2, "return_matrices": True}, ValueError, "return_matrices=False"),
-        ("one_block_1_ss.gcn", {"order": 3}, NotImplementedError, "first and second order"),
+        ("one_block_1_ss.gcn", {"order": 4}, NotImplementedError, "first, second and third order"),
     ],
-    ids=["backward_looking", "matrices_requested", "third_order"],
+    ids=["backward_looking", "matrices_requested", "fourth_order"],
 )
-def test_solve_model_rejects_unsupported_second_order_requests(gcn_file, solve_kwargs, error, match):
+def test_solve_model_rejects_unsupported_higher_order_requests(gcn_file, solve_kwargs, error, match):
     model = load_and_cache_model(gcn_file)
 
     with pytest.raises(error, match=match):

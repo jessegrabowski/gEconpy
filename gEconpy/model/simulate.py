@@ -16,7 +16,6 @@ from gEconpy.model.statistics.validation import (
     _given_or_solved,
     _maybe_solve_model,
     _maybe_solve_steady_state,
-    _solve_or_raise,
     _unsolved_model_error,
     _validate_shock_options,
 )
@@ -150,8 +149,10 @@ def impulse_response_function(
         if T is None or R is None:
             raise _unsolved_model_error("compute a response from")
         solution = _wrap_policy_matrices(model, T=T, R=R, **solve_model_kwargs)
-    elif solution is None:
-        solution = _solve_or_raise(model, purpose="compute a response from", **solve_model_kwargs)
+    else:
+        solution = _given_or_solved(
+            model, solution, T=None, R=None, purpose="compute a response from", **solve_model_kwargs
+        )
 
     spec = _make_shock_spec(shock_size, shock_cov, shock_trajectory, orthogonalize_shocks)
 

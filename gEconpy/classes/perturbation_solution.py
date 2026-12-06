@@ -200,6 +200,107 @@ class SecondOrderPerturbationSolution(FirstOrderPerturbationSolution):
 
 
 @dataclass(frozen=True, eq=False)
+class ThirdOrderPerturbationSolution(SecondOrderPerturbationSolution):
+    r"""
+    Third-order perturbation solution of a DSGE model.
+
+    The policy function is that of :class:`SecondOrderPerturbationSolution` plus
+
+    .. math::
+
+        \tfrac{1}{6} g_{xxx} (\hat{y}^s \otimes \hat{y}^s \otimes \hat{y}^s)
+        + \tfrac{1}{2} g_{xxu} (\hat{y}^s \otimes \hat{y}^s \otimes \varepsilon_t)
+        + \tfrac{1}{2} g_{xuu} (\hat{y}^s \otimes \varepsilon_t \otimes \varepsilon_t)
+        + \tfrac{1}{6} g_{uuu} (\varepsilon_t \otimes \varepsilon_t \otimes \varepsilon_t)
+        + \tfrac{1}{2} g_{x\sigma\sigma} \hat{y}^s + \tfrac{1}{2} g_{u\sigma\sigma} \varepsilon_t,
+
+    with :math:`\hat{y}^s = \hat{y}^s_{t-1}` and every row in ``dr_order.var_order``. The shocks are assumed to have
+    zero third moments, so the policy has no :math:`g_{\sigma\sigma\sigma}` term and skewness in the shocks does not
+    enter the solution.
+
+    Attributes
+    ----------
+    ghxxx : ndarray
+        Third derivative with respect to the states, of shape
+        ``(n_variables, n_state_variables, n_state_variables, n_state_variables)``.
+    ghxxu : ndarray
+        Of shape ``(n_variables, n_state_variables, n_state_variables, n_shocks)``.
+    ghxuu : ndarray
+        Of shape ``(n_variables, n_state_variables, n_shocks, n_shocks)``.
+    ghuuu : ndarray
+        Of shape ``(n_variables, n_shocks, n_shocks, n_shocks)``.
+    ghxss_operator : ndarray
+        Tensor of shape ``(n_variables, n_state_variables, n_shocks ** 2)`` mapping the vectorized shock covariance to
+        :math:`g_{x\sigma\sigma}`.
+    ghuss_operator : ndarray
+        Tensor of shape ``(n_variables, n_shocks, n_shocks ** 2)`` mapping the vectorized shock covariance to
+        :math:`g_{u\sigma\sigma}`.
+    """
+
+    ghxxx: np.ndarray
+    ghxxu: np.ndarray
+    ghxuu: np.ndarray
+    ghuuu: np.ndarray
+    ghxss_operator: np.ndarray
+    ghuss_operator: np.ndarray
+
+    @classmethod
+    def from_second_order(
+        cls,
+        second_order: SecondOrderPerturbationSolution,
+        ghxxx: np.ndarray,
+        ghxxu: np.ndarray,
+        ghxuu: np.ndarray,
+        ghuuu: np.ndarray,
+        ghxss_operator: np.ndarray,
+        ghuss_operator: np.ndarray,
+    ) -> "ThirdOrderPerturbationSolution":
+        """Extend a second-order solution with the third-order coefficients solved around it."""
+        second_order_fields = {field.name: getattr(second_order, field.name) for field in fields(second_order)}
+        return cls(
+            **second_order_fields,
+            ghxxx=ghxxx,
+            ghxxu=ghxxu,
+            ghxuu=ghxuu,
+            ghuuu=ghuuu,
+            ghxss_operator=ghxss_operator,
+            ghuss_operator=ghuss_operator,
+        )
+
+    def ghxss(self, shock_cov: np.ndarray) -> np.ndarray:
+        r"""
+        Compute the state response to risk :math:`g_{x\sigma\sigma}` for a shock covariance.
+
+        Parameters
+        ----------
+        shock_cov : ndarray
+            Covariance of the shocks, of shape ``(n_shocks, n_shocks)``.
+
+        Returns
+        -------
+        ghxss : ndarray
+            Of shape ``(n_variables, n_state_variables)``, rows in ``dr_order.var_order``.
+        """
+        return self.ghxss_operator @ np.asarray(shock_cov, dtype=float).ravel()
+
+    def ghuss(self, shock_cov: np.ndarray) -> np.ndarray:
+        r"""
+        Compute the shock response to risk :math:`g_{u\sigma\sigma}` for a shock covariance.
+
+        Parameters
+        ----------
+        shock_cov : ndarray
+            Covariance of the shocks, of shape ``(n_shocks, n_shocks)``.
+
+        Returns
+        -------
+        ghuss : ndarray
+            Of shape ``(n_variables, n_shocks)``, rows in ``dr_order.var_order``.
+        """
+        return self.ghuss_operator @ np.asarray(shock_cov, dtype=float).ravel()
+
+
+@dataclass(frozen=True, eq=False)
 class SymbolicPerturbationSolution:
     """
     Perturbation solution of a DSGE model as PyTensor graphs of its free parameters.

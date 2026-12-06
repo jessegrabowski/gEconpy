@@ -133,4 +133,5 @@ gEconpy
     gEconpy.solvers.sparse_root.line_search <gEconpy.solvers.sparse_root.line_search>
     gEconpy.solvers.sparse_root.sparse_root <gEconpy.solvers.sparse_root.sparse_root>
     gEconpy.solvers.stein <gEconpy.solvers.stein>
+    gEconpy.solvers.third_order <gEconpy.solvers.third_order>
     gEconpy.utilities <gEconpy.utilities>

@@ -210,6 +210,7 @@ numpydoc_xref_aliases = {
     "ThirdOrderCompositionDerivatives": "gEconpy.model.perturbation.ThirdOrderCompositionDerivatives",
     "FirstOrderPerturbationSolution": "gEconpy.classes.perturbation_solution.FirstOrderPerturbationSolution",
     "SecondOrderPerturbationSolution": "gEconpy.classes.perturbation_solution.SecondOrderPerturbationSolution",
+    "ThirdOrderPerturbationSolution": "gEconpy.classes.perturbation_solution.ThirdOrderPerturbationSolution",
     "SymbolicPerturbationSolution": "gEconpy.classes.perturbation_solution.SymbolicPerturbationSolution",
     "DSGEStateSpace": "gEconpy.model.statespace.DSGEStateSpace",
     "Variable": "gEconpy.parser.ast.nodes.Variable",

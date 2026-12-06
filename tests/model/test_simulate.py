@@ -5,6 +5,7 @@ import pytest
 
 from numpy.testing import assert_allclose
 
+from gEconpy.classes.perturbation_solution import ThirdOrderPerturbationSolution
 from gEconpy.model.simulate import (
     _build_trajectory,
     _get_selected_shock_names,
@@ -15,7 +16,9 @@ from gEconpy.model.simulate import (
     _simulate_pruned_system,
     _validate_irf_shock_arguments,
     impulse_response_function,
+    simulate,
 )
+from gEconpy.model.statistics import stationary_covariance_matrix, stationary_mean
 from tests._resources.cache_compiled_models import load_and_cache_model
 
 CORRELATED_COV = np.array([[0.04, 0.018], [0.018, 0.09]])
@@ -197,3 +200,40 @@ def test_pruned_paths_in_a_batch_are_simulated_independently():
 
     assert batched.shape == (2, 3, 15, len(solution.variable_names))
     assert_allclose(batched, one_at_a_time, atol=1e-14)
+
+
+@pytest.mark.parametrize(
+    "consumer",
+    [
+        lambda model, solution: simulate(model, solution, simulation_length=5, shock_std=0.01),
+        lambda model, solution: impulse_response_function(model, solution, simulation_length=5),
+        lambda model, solution: stationary_covariance_matrix(model, solution, shock_std=0.01),
+        lambda model, solution: stationary_mean(model, solution, shock_std=0.01),
+        lambda model, _solution: simulate(model, simulation_length=5, shock_std=0.01, order=3),
+        lambda model, _solution: impulse_response_function(model, simulation_length=5, order=3),
+    ],
+    ids=[
+        "simulate",
+        "impulse_response_function",
+        "stationary_covariance_matrix",
+        "stationary_mean",
+        "simulate_requesting_order_3",
+        "impulse_response_function_requesting_order_3",
+    ],
+)
+def test_third_order_solution_is_rejected_until_its_pruned_system_exists(consumer):
+    model = load_and_cache_model("one_block_1_ss_2shock.gcn")
+    second_order = model.solve_model(order=2, verbose=False)
+    n_variables, n_states, n_shocks = second_order.ghxu.shape
+    solution = ThirdOrderPerturbationSolution.from_second_order(
+        second_order=second_order,
+        ghxxx=np.zeros((n_variables, n_states, n_states, n_states)),
+        ghxxu=np.zeros((n_variables, n_states, n_states, n_shocks)),
+        ghxuu=np.zeros((n_variables, n_states, n_shocks, n_shocks)),
+        ghuuu=np.zeros((n_variables, n_shocks, n_shocks, n_shocks)),
+        ghxss_operator=np.zeros((n_variables, n_states, n_shocks**2)),
+        ghuss_operator=np.zeros((n_variables, n_shocks, n_shocks**2)),
+    )
+
+    with pytest.raises(NotImplementedError, match="third-order solution"):
+        consumer(model, solution)
