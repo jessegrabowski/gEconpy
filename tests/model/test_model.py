@@ -136,6 +136,14 @@ def test_a_shock_standard_deviation_is_a_parameter_with_its_prior():
     assert [param.name for param in model.hyper_params] == ["sigma_A"]
 
 
+def test_shock_covariance_follows_the_declared_standard_deviation():
+    model = load_and_cache_model("rbc_linearized.gcn")
+
+    assert_allclose(model.shock_cov_matrix(), [[0.01**2]])
+    assert_allclose(model.shock_cov_matrix(sigma_A=0.02), [[0.02**2]])
+    assert model.default_shock_stds == pytest.approx({"epsilon_A": 0.01})
+
+
 def test_unknown_parameter_update_raises():
     model = load_and_cache_model("one_block_1_ss.gcn")
 

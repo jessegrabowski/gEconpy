@@ -137,6 +137,7 @@ def model_from_gcn(
         deterministic_dict=primitives.deterministic_dict,
         calib_dict=primitives.calib_dict,
         param_priors=primitives.param_priors,
+        shock_declarations=primitives.shock_declarations,
         distribution_param_names=primitives.distribution_param_names,
         symbols=_key_declarations_by_symbol(primitives),
         equation_ids=primitives.equation_ids,
