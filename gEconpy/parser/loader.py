@@ -501,7 +501,8 @@ def _extract_distributions(
                 names = ", ".join(f"'{name}'" for name in missing)
                 raise GCNSemanticError(
                     f"The distribution of shock '{item.parameter_name}' names {names}, which "
-                    f"{'is not a parameter' if len(missing) == 1 else 'are not parameters'} with a calibrated value",
+                    f"{'is not a parameter' if len(missing) == 1 else 'are not parameters'} given a value in a "
+                    "calibration block",
                     code=ErrorCode.E107,
                     location=item.location,
                 )
