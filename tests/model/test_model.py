@@ -1222,6 +1222,20 @@ def test_moments_and_simulations_default_to_the_declared_shock_covariance():
         simulate(model, shock_std=0.01, random_seed=1, verbose=False),
     )
 
+    solution = model.solve_model(sigma_A=0.02, return_matrices=False, verbose=False)
+    with pytest.raises(ValueError, match="A given solution carries no parameter values"):
+        stationary_covariance_matrix(model, solution=solution, verbose=False)
+
+
+def test_a_second_order_simulation_defaults_to_the_declared_shock_covariance():
+    """``one_block_1_dist`` declares ``epsilon[] ~ Normal(mu=0, sigma=sigma_epsilon)`` with ``sigma_epsilon = 0.01``."""
+    model = load_and_cache_model("one_block_1_dist.gcn")
+
+    assert_allclose(
+        simulate(model, order=2, simulation_length=20, random_seed=1, verbose=False),
+        simulate(model, order=2, simulation_length=20, shock_std=0.01, random_seed=1, verbose=False),
+    )
+
 
 def test_build_Q_matrix(rng):
     model = load_and_cache_model("full_nk.gcn")

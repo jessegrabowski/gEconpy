@@ -246,6 +246,9 @@ def _unsolved_model_error(purpose: str) -> ValueError:
 
 def _shock_cov_or_declared(
     model: "Model",
+    solution: FirstOrderPerturbationSolution | SecondOrderPerturbationSolution | None,
+    T: np.ndarray | None,
+    R: np.ndarray | None,
     shock_std_dict: dict[str, float] | None,
     shock_cov_matrix: np.ndarray | None,
     shock_std: float | np.ndarray | list | None,
@@ -258,6 +261,13 @@ def _shock_cov_or_declared(
     """
     if any(value is not None for value in (shock_std_dict, shock_cov_matrix, shock_std)):
         return shock_cov_matrix
+
+    if any(value is not None for value in (solution, T, R)):
+        raise ValueError(
+            "A given solution carries no parameter values, so the declared shock covariance cannot be evaluated at "
+            "the parameters it was solved at. Pass one of shock_std_dict, shock_cov_matrix, or shock_std, for example "
+            "shock_cov_matrix=model.shock_cov_matrix(**parameter_updates)."
+        )
 
     undeclared = [shock.base_name for shock in model.shocks if shock.base_name not in model.shock_declarations]
     if undeclared:
