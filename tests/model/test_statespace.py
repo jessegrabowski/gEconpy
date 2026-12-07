@@ -321,6 +321,20 @@ def test_full_shock_covariance_builds_without_parameters_only_the_shock_declarat
     assert np.isfinite(model.compile_logp()({}))
 
 
+def test_a_shock_without_a_variance_raises_at_configure_and_leaves_the_settings_unchanged(tmp_path):
+    source = (TEST_GCNS / "rbc_linearized.gcn").read_text()
+    gcn_path = tmp_path / "rbc_student_t.gcn"
+    gcn_path.write_text(source.replace("Normal(mu=0, sigma=sigma_A)", "StudentT(nu=5, mu=0, sigma=sigma_A)"))
+    ss_mod = statespace_from_gcn(gcn_path, verbose=False)
+    ss_mod.configure(observed_states=["Y"], full_shock_covariance=True, solver="gensys", verbose=False)
+
+    with pytest.raises(NotImplementedError, match="The variance of a StudentT shock is not available"):
+        ss_mod.configure(observed_states=["Y"], constant_params=["beta"], solver="gensys", verbose=False)
+
+    assert ss_mod.full_covariance
+    assert ss_mod.constant_parameters == []
+
+
 @pytest.mark.filterwarnings("ignore:Provided data contains missing values and will be automatically imputed")
 def test_data_from_prior_drops_constant_params_and_blanks_requested_fraction(rbc_statespace):
     ss_mod = rbc_statespace

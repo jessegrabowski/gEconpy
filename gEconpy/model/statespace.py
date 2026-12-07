@@ -1216,6 +1216,12 @@ class DSGEStateSpace(PyMCStateSpace):
                 )
             obs_equations[obs_name] = self._obs_eq_to_pytensor(intercept_sym, coeffs_sym)
 
+        # Building each declared shock variance raises for a family without one, also before any setting changes.
+        if not full_shock_covariance:
+            parameters = {variable.name: variable for variable in self.input_parameters}
+            for declaration in self.shock_declarations.values():
+                shock_variance(shock_distribution(declaration, parameters))
+
         self._obs_state_names = observed_states
         self.error_states = measurement_error
         self.constant_parameters = constant_params
