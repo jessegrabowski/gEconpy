@@ -320,6 +320,13 @@ def test_full_shock_covariance_builds_without_parameters_only_the_shock_declarat
 
     assert np.isfinite(model.compile_logp()({}))
 
+    with pm.Model() as prior_model:
+        rbc_statespace.to_pymc()
+
+    assert {rv.name for rv in prior_model.free_RVs} == set(rbc_statespace.param_names) & set(
+        rbc_statespace.param_priors
+    )
+
 
 def test_a_shock_without_a_variance_raises_at_configure_and_leaves_the_settings_unchanged(tmp_path):
     source = (TEST_GCNS / "rbc_linearized.gcn").read_text()

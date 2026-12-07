@@ -2395,7 +2395,8 @@ class DSGEStateSpace(PyMCStateSpace):
         Parameters
         ----------
         exclude_priors : list of str, optional
-            Names of priors to skip. Constant parameters are always skipped. Defaults to none.
+            Names of priors to skip. Constant parameters are always skipped, and so are parameters only the shock
+            declarations use when the shock covariance is a free matrix. Defaults to none.
 
         Examples
         --------
@@ -2420,6 +2421,8 @@ class DSGEStateSpace(PyMCStateSpace):
             exclude_priors = []
 
         skip = set(exclude_priors) | set(self.constant_parameters)
+        if self.full_covariance:
+            skip |= self._shock_only_parameter_names()
 
         with pm.modelcontext(None):
             for prior, dist in self.param_priors.items():
