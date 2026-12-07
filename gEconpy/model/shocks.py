@@ -27,11 +27,26 @@ def shock_distribution(declaration: GCNDistribution, parameters: Mapping[str, Te
         The output of ``pm.<family>.dist``, whose inputs are the argument graphs.
     """
     arguments = {
-        name: parameters[value] if isinstance(value, str) and value in parameters else float(value)
+        name: _distribution_argument(value, declaration.parameter_name, parameters)
         for name, value in declaration.dist_kwargs.items()
         if value is not None
     }
     return getattr(pm, declaration.dist_name).dist(**arguments)
+
+
+def _distribution_argument(
+    value: float | str, shock_name: str, parameters: Mapping[str, TensorVariable]
+) -> float | TensorVariable:
+    if not isinstance(value, str):
+        return float(value)
+    if value in parameters:
+        return parameters[value]
+    try:
+        return float(value)
+    except ValueError:
+        raise ValueError(
+            f"The distribution of shock '{shock_name}' names '{value}', which is not among the given parameters."
+        ) from None
 
 
 def shock_variance(distribution: TensorVariable) -> TensorVariable:
@@ -51,7 +66,8 @@ def shock_variance(distribution: TensorVariable) -> TensorVariable:
     node = distribution.owner
     if not isinstance(node.op, NormalRV):
         raise NotImplementedError(
-            f"The variance of a {type(node.op).__name__} shock is not available. Only Normal shocks are supported."
+            f"The variance of a {type(node.op).__name__.removesuffix('RV')} shock is not available. Only Normal "
+            "shocks are supported."
         )
     _mu, sigma = node.op.dist_params(node)
     return sigma**2

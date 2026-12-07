@@ -45,5 +45,14 @@ def test_a_non_normal_shock_has_no_variance_yet():
         parameter_name="epsilon_a", dist_name="StudentT", dist_kwargs={"nu": 5.0, "mu": 0, "sigma": 0.1}
     )
 
-    with pytest.raises(NotImplementedError, match="shock is not available"):
+    with pytest.raises(NotImplementedError, match="The variance of a StudentT shock is not available"):
         shock_variance(shock_distribution(declaration, parameters={}))
+
+
+def test_a_shock_naming_a_parameter_without_a_tensor_raises():
+    declaration = GCNDistribution(
+        parameter_name="epsilon_a", dist_name="Normal", dist_kwargs={"mu": 0, "sigma": "sigma_a"}
+    )
+
+    with pytest.raises(ValueError, match="shock 'epsilon_a' names 'sigma_a', which is not among the given parameters"):
+        shock_distribution(declaration, parameters={})
