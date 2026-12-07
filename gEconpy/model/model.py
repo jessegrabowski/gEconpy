@@ -142,8 +142,6 @@ class Model:
         Prior distribution of each parameter that has one, keyed by parameter name.
     shock_declarations : dict of str to GCNDistribution
         Distribution declaration of each declared shock, keyed by shock name.
-    distribution_param_names : set of str
-        Names of the parameters that shock distribution arguments refer to.
     is_linear : bool, optional
         Whether the model equations are already linear, so the steady state is zero and linearization is the
         identity. Default False.
@@ -186,7 +184,6 @@ class Model:
         calib_dict: SymbolDictionary,
         param_priors: SymbolDictionary,
         shock_declarations: dict[str, GCNDistribution],
-        distribution_param_names: set[str],
         is_linear: bool = False,
         mode: str | None = None,
         error_func: ERROR_FUNCTIONS = "squared",
@@ -212,7 +209,6 @@ class Model:
         self.is_linear = is_linear
         self._backward_looking = not any(x.time_index == 1 for eq in equations for x in eq.atoms(TimeAwareSymbol))
 
-        self._hyper_params = [param for param in self._params if param.name in distribution_param_names]
         self._deterministic_params = list(deterministic_dict.to_sympy().keys())
         self._calibrated_params = list(calib_dict.to_sympy().keys())
 
@@ -1056,16 +1052,6 @@ class Model:
         """Standard deviation of each shock at the default parameters, keyed by shock name."""
         stds = np.sqrt(np.diag(self.shock_cov_matrix()))
         return {shock.base_name: float(std) for shock, std in zip(self.shocks, stds, strict=True)}
-
-    @property
-    def hyper_params(self) -> list[sp.Symbol]:
-        """
-        Hyperparameters of the model, as :class:`~sympy.core.symbol.Symbol` objects.
-
-        Hyperparameters describe the distribution of the shocks, for example the standard deviation of a normally
-        distributed shock.
-        """
-        return self._hyper_params
 
     @property
     def deterministic_params(self) -> list[sp.Symbol]:

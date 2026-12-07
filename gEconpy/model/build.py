@@ -138,7 +138,6 @@ def model_from_gcn(
         calib_dict=primitives.calib_dict,
         param_priors=primitives.param_priors,
         shock_declarations=primitives.shock_declarations,
-        distribution_param_names=primitives.distribution_param_names,
         symbols=_key_declarations_by_symbol(primitives),
         equation_ids=primitives.equation_ids,
         equation_labels=primitives.equation_labels,
@@ -583,7 +582,6 @@ class _ModelPrimitives:
     calib_dict: SymbolDictionary
     param_priors: SymbolDictionary
     shock_declarations: dict[str, GCNDistribution]
-    distribution_param_names: set[str]
     options: dict
     symbols: dict[str, SymbolDeclaration]
     equation_ids: list[str]
@@ -716,7 +714,6 @@ def _derive_model_primitives(
         calib_dict=parsed.calib_dict,
         param_priors=param_priors,
         shock_declarations=parsed.shock_declarations,
-        distribution_param_names=parsed.distribution_param_names,
         options=parsed.options,
         symbols=parsed.symbols,
         equation_ids=equation_ids,

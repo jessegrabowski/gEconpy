@@ -133,7 +133,6 @@ def test_a_shock_standard_deviation_is_a_parameter_with_its_prior():
     assert model.parameters()["sigma_A"] == 0.01
     assert model.parameters(sigma_A=0.02)["sigma_A"] == 0.02
     assert "sigma_A" in model.param_priors
-    assert [param.name for param in model.hyper_params] == ["sigma_A"]
 
 
 def test_shock_covariance_follows_the_declared_standard_deviation():
