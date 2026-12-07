@@ -491,6 +491,16 @@ class ErrorCode(Enum):
         ),
     )
 
+    E109 = ErrorInfo(
+        title="Nonzero mean on a shock declaration",
+        explanation=(
+            "A shock is a deviation from the steady state, so its distribution has mean zero. A shifted mean belongs "
+            "in the model equations."
+        ),
+        common_causes=("Writing the mean of the shocked variable into the shock's distribution",),
+        fixes=("Write 'mu=0' or leave 'mu' out, and add the shift to the equation the shock enters",),
+    )
+
     W001 = ErrorInfo(
         title="Unused parameter",
         explanation="A parameter is calibrated but never used in any equation.",

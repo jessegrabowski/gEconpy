@@ -281,6 +281,19 @@ class TestAstModelToPrimitives:
 
         assert excinfo.value.code == ErrorCode.E108
 
+    def test_shock_declaration_with_a_nonzero_mean_raises(self):
+        source = """
+        block TEST
+        {
+            shocks { epsilon[] ~ Normal(mu=0.5, sigma=0.01); };
+            identities { U[] = epsilon[]; };
+        };
+        """
+        with pytest.raises(GCNSemanticError, match=r"The shock 'epsilon' is given the mean 0\.5") as excinfo:
+            ast_model_to_primitives(quick_parse(source))
+
+        assert excinfo.value.code == ErrorCode.E109
+
     @pytest.mark.parametrize("ss_name", ["Steady_State", "SteadyState", "SS", "STEADY"])
     def test_every_steady_state_block_name_is_consumed_not_solved(self, ss_name):
         source = f"""

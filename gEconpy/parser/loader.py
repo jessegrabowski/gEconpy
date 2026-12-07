@@ -505,6 +505,13 @@ def _extract_distributions(
                     code=ErrorCode.E107,
                     location=item.location,
                 )
+            mean = item.dist_kwargs.get("mu")
+            if mean not in (None, 0):
+                raise GCNSemanticError(
+                    f"The shock '{item.parameter_name}' is given the mean {mean}, but a shock has mean zero",
+                    code=ErrorCode.E109,
+                    location=item.location,
+                )
             shock_declarations[item.parameter_name] = item
             distribution_param_names |= param_names
 
