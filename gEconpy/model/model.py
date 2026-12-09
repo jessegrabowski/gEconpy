@@ -22,7 +22,6 @@ from pytensor.tensor.variable import TensorVariable
 from scipy.optimize import OptimizeResult
 
 from gEconpy.classes.containers import SteadyStateResults, SymbolDictionary
-from gEconpy.classes.distributions import CompositeDistribution, priors_by_sampled_name
 from gEconpy.classes.perturbation_solution import (
     FirstOrderPerturbationSolution,
     SecondOrderPerturbationSolution,
@@ -45,6 +44,7 @@ from gEconpy.model.perturbation import (
 )
 from gEconpy.model.perturbation import linearize_model as _linearize_model
 from gEconpy.model.sampling import sample_from_priors
+from gEconpy.model.shocks import shock_covariance
 from gEconpy.model.statistics.validation import _maybe_solve_steady_state
 from gEconpy.model.steady_state.pytensor_engine import (
     ERROR_FUNCTIONS,
@@ -94,7 +94,7 @@ from gEconpy.model.tables import (
     reconcile_prior,
     summarize_posterior,
 )
-from gEconpy.parser.ast import GCNBlock, GCNModel, SymbolDeclaration, variable_key
+from gEconpy.parser.ast import GCNBlock, GCNDistribution, GCNModel, SymbolDeclaration, variable_key
 from gEconpy.pytensorf.compile import compile_pytensor_function
 from gEconpy.rcparams import rcParams
 from gEconpy.solvers.backward_looking import solve_policy_function_with_backward_direct
@@ -133,15 +133,15 @@ class Model:
     ss_solution_dict : SymbolDictionary
         Analytically known steady-state solutions.
     param_dict : SymbolDictionary
-        Free parameter names and default values.
-    hyper_param_dict : SymbolDictionary
-        Shock distribution hyperparameters.
+        Free parameter names and default values, including the parameters of the shock distributions.
     deterministic_dict : SymbolDictionary
         Deterministic parameter definitions.
     calib_dict : SymbolDictionary
         Calibration equations.
-    priors : tuple
-        Prior distribution dictionaries ``(param_priors, shock_priors)``.
+    param_priors : SymbolDictionary
+        Prior distribution of each parameter that has one, keyed by parameter name.
+    shock_declarations : dict of str to GCNDistribution
+        Distribution declaration of each declared shock, keyed by shock name.
     is_linear : bool, optional
         Whether the model equations are already linear, so the steady state is zero and linearization is the
         identity. Default False.
@@ -180,10 +180,10 @@ class Model:
         steady_state_equations: list[sp.Expr],
         ss_solution_dict: SymbolDictionary,
         param_dict: SymbolDictionary,
-        hyper_param_dict: SymbolDictionary,
         deterministic_dict: SymbolDictionary,
         calib_dict: SymbolDictionary,
-        priors: tuple,
+        param_priors: SymbolDictionary,
+        shock_declarations: dict[str, GCNDistribution],
         is_linear: bool = False,
         mode: str | None = None,
         error_func: ERROR_FUNCTIONS = "squared",
@@ -209,7 +209,6 @@ class Model:
         self.is_linear = is_linear
         self._backward_looking = not any(x.time_index == 1 for eq in equations for x in eq.atoms(TimeAwareSymbol))
 
-        self._hyper_params = list(hyper_param_dict.to_sympy().keys())
         self._deterministic_params = list(deterministic_dict.to_sympy().keys())
         self._calibrated_params = list(calib_dict.to_sympy().keys())
 
@@ -220,7 +219,8 @@ class Model:
             for x in (self.variables + self.params + self.calibrated_params + self.deterministic_params + self.shocks)
         }
 
-        self._priors = priors
+        self._param_priors = param_priors
+        self._shock_declarations = shock_declarations
         self._default_params = param_dict.copy()
 
         self._steady_state_equations = steady_state_equations
@@ -236,6 +236,7 @@ class Model:
         self._cache: dict | None = None
         self._f_params: Callable | None = None
         self._f_ss: Callable | None = None
+        self._f_shock_cov: Callable | None = None
         self._equation_tensors: list[TensorVariable] | None = None
         self._f_full_residual: Callable | None = None
         self._known_ss_nodes: dict[TensorVariable, TensorVariable] | None = None
@@ -401,8 +402,7 @@ class Model:
         Build the model's parameters as table data, for a paper's calibration table.
 
         Each row carries the parameter's rendered symbol, its declared ``name`` and ``source``, its value and
-        its prior. A calibrated parameter is solved for rather than set, so it has no value, and nor does a
-        shock's standard deviation, which is estimated.
+        its prior. A calibrated parameter is solved for rather than set, so it has no value.
 
         Returns
         -------
@@ -413,7 +413,7 @@ class Model:
         render_name = DIALECTS[markup].render_name
         declarations = self._declarations_by_name()
         values = self.parameters().to_string()
-        priors = priors_by_sampled_name(self.param_priors.to_string(), self.shock_priors)
+        priors = self.param_priors.to_string()
 
         return CalibrationTable(
             prior_stats=prior_stats,
@@ -487,7 +487,7 @@ class Model:
         render_name = DIALECTS[markup].render_name
         declarations = self._declarations_by_name()
         values = self.parameters().to_string()
-        priors = priors_by_sampled_name(self.param_priors.to_string(), self.shock_priors)
+        priors = self.param_priors.to_string()
 
         if idata is None:
             if var_names or diagnostics:
@@ -1017,14 +1017,41 @@ class Model:
         return self._params
 
     @property
-    def hyper_params(self) -> list[sp.Symbol]:
-        """
-        Hyperparameters of the model, as :class:`~sympy.core.symbol.Symbol` objects.
+    def shock_declarations(self) -> dict[str, GCNDistribution]:
+        """Distribution declaration of each declared shock, keyed by shock name."""
+        return self._shock_declarations
 
-        Hyperparameters describe the distribution of the shocks, for example the standard deviation of a normally
-        distributed shock.
+    def shock_cov_matrix(self, **parameter_updates: float) -> np.ndarray:
         """
-        return self._hyper_params
+        Compute the covariance matrix of the shocks their declared distributions imply.
+
+        Parameters
+        ----------
+        **parameter_updates : float
+            New values for free parameters, keyed by parameter name, as in :meth:`parameters`.
+
+        Returns
+        -------
+        shock_cov : ndarray
+            Covariance matrix of the shocks, in the order of :attr:`shocks`.
+        """
+        if self._f_shock_cov is None:
+            parameter_nodes = {param.name: self._scalar_node(param) for param in self._params}
+            covariance = shock_covariance(
+                shock_names=[shock.base_name for shock in self.shocks],
+                declarations=self._shock_declarations,
+                parameters=parameter_nodes,
+            )
+            self._f_shock_cov = compile_pytensor_function(list(parameter_nodes.values()), covariance, mode=self._mode)
+
+        param_dict = self.parameters(**parameter_updates)
+        return self._f_shock_cov(*(param_dict[param.name] for param in self._params))
+
+    @property
+    def default_shock_stds(self) -> dict[str, float]:
+        """Standard deviation of each shock at the default parameters, keyed by shock name."""
+        stds = np.sqrt(np.diag(self.shock_cov_matrix()))
+        return {shock.base_name: float(std) for shock, std in zip(self.shocks, stds, strict=True)}
 
     @property
     def deterministic_params(self) -> list[sp.Symbol]:
@@ -1049,12 +1076,7 @@ class Model:
     @property
     def param_priors(self) -> dict[str, Distribution]:
         """Prior distributions of the model parameters, keyed by parameter name."""
-        return self._priors[0]
-
-    @property
-    def shock_priors(self) -> dict[str, CompositeDistribution]:
-        """Prior distributions of the model shocks, keyed by shock name."""
-        return self._priors[1]
+        return self._param_priors
 
     @property
     def steady_state_relationships(self) -> list[sp.Eq]:

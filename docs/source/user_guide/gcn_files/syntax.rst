@@ -106,6 +106,26 @@ A block can hold seven components.
        :end-at: };
        :dedent:
 
+    A shock can also declare its distribution with ``~``. The linearized RBC test model gives its technology shock a
+    standard deviation ``sigma_A``:
+
+    .. literalinclude:: ../../../../tests/_resources/test_gcns/rbc_linearized.gcn
+       :language: text
+       :start-at: shocks
+       :end-at: };
+       :dedent:
+
+    ``sigma_A`` is an ordinary parameter. It gets its value and prior in a ``calibration`` block, here
+    ``sigma_A ~ maxent(Gamma(), lower=0.001, upper=0.1) = 0.01;``, and it is estimated like any other parameter.
+    Every name in a shock's distribution must be a parameter with a value. A shock declaration takes no
+    ``= value``, because a shock is drawn from its distribution and has no value of its own.
+
+    When every shock declares a distribution and no shock argument is passed,
+    :func:`~gEconpy.model.statistics.covariance.stationary_covariance_matrix`,
+    :func:`~gEconpy.model.simulate.simulate` and the other moment functions use the covariance the declarations
+    imply. :meth:`~gEconpy.model.model.Model.shock_cov_matrix` returns that covariance, and the statespace model builds
+    its shock covariance from the same declarations. Only ``Normal`` shocks have a covariance so far.
+
 ``calibration``
     Values, priors and calibrating equations for the block's parameters. See `Parameters`_ below.
 

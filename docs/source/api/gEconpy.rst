@@ -43,7 +43,6 @@ gEconpy
     :maxdepth: 1
 
     gEconpy.classes.containers <gEconpy.classes.containers>
-    gEconpy.classes.distributions <gEconpy.classes.distributions>
     gEconpy.classes.perturbation_solution <gEconpy.classes.perturbation_solution>
     gEconpy.classes.time_aware_symbol <gEconpy.classes.time_aware_symbol>
     gEconpy.data <gEconpy.data>
@@ -71,6 +70,7 @@ gEconpy
     gEconpy.model.perturbation <gEconpy.model.perturbation>
     gEconpy.model.pruning <gEconpy.model.pruning>
     gEconpy.model.sampling <gEconpy.model.sampling>
+    gEconpy.model.shocks <gEconpy.model.shocks>
     gEconpy.model.simplification <gEconpy.model.simplification>
     gEconpy.model.simulate <gEconpy.model.simulate>
     gEconpy.model.statespace <gEconpy.model.statespace>

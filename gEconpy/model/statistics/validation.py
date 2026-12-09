@@ -244,6 +244,43 @@ def _unsolved_model_error(purpose: str) -> ValueError:
     return ValueError(f"The model could not be solved, so there is no policy function to {purpose}.")
 
 
+def _shock_cov_or_declared(
+    model: "Model",
+    solution: FirstOrderPerturbationSolution | SecondOrderPerturbationSolution | None,
+    T: np.ndarray | None,
+    R: np.ndarray | None,
+    shock_std_dict: dict[str, float] | None,
+    shock_cov_matrix: np.ndarray | None,
+    shock_std: float | np.ndarray | list | None,
+    solve_model_kwargs: dict,
+) -> np.ndarray | None:
+    """
+    Return ``shock_cov_matrix``, or the declared shock covariance when the caller gives no shock argument.
+
+    The declared covariance is evaluated at the parameter updates in ``solve_model_kwargs``.
+    """
+    if any(value is not None for value in (shock_std_dict, shock_cov_matrix, shock_std)):
+        return shock_cov_matrix
+
+    if any(value is not None for value in (solution, T, R)):
+        raise ValueError(
+            "A given solution carries no parameter values, so the declared shock covariance cannot be evaluated at "
+            "the parameters it was solved at. Pass one of shock_std_dict, shock_cov_matrix, or shock_std, for example "
+            "shock_cov_matrix=model.shock_cov_matrix(**parameter_updates)."
+        )
+
+    undeclared = [shock.base_name for shock in model.shocks if shock.base_name not in model.shock_declarations]
+    if undeclared:
+        raise ValueError(
+            "Pass one of shock_std_dict, shock_cov_matrix, or shock_std, or declare a distribution for every shock. "
+            f"These shocks have none: {', '.join(undeclared)}"
+        )
+
+    parameter_names = {param.name for param in model.params}
+    parameter_updates = {name: value for name, value in solve_model_kwargs.items() if name in parameter_names}
+    return model.shock_cov_matrix(**parameter_updates)
+
+
 def _validate_shock_options(
     shock_std_dict: dict[str, float] | None,
     shock_cov_matrix: np.ndarray | None,

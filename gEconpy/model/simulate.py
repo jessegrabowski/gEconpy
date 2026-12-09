@@ -16,6 +16,7 @@ from gEconpy.model.statistics.validation import (
     _given_or_solved,
     _maybe_solve_model,
     _maybe_solve_steady_state,
+    _shock_cov_or_declared,
     _solve_or_raise,
     _unsolved_model_error,
     _validate_shock_options,
@@ -201,8 +202,9 @@ def simulate(
     """
     Simulate trajectories of the perturbation solution driven by Gaussian shocks.
 
-    The shock covariance comes from exactly one of ``shock_std_dict``, ``shock_cov_matrix``, or ``shock_std``. A
-    second-order solution is simulated with pruning, and its risk correction is evaluated at that covariance.
+    The shock covariance comes from one of ``shock_std_dict``, ``shock_cov_matrix``, or ``shock_std``, or with none of
+    them from the model's shock declarations, which needs ``solution``, ``T``, and ``R`` to be None. A second-order
+    solution is simulated with pruning, and its risk correction is evaluated at that covariance.
 
     Parameters
     ----------
@@ -249,6 +251,16 @@ def simulate(
         paths = simulate(model, n_simulations=5, simulation_length=100, shock_std=0.01, random_seed=0, verbose=False)
         print(paths.sel(variable="Y").std(dim="time").values)
     """
+    shock_cov_matrix = _shock_cov_or_declared(
+        model=model,
+        solution=solution,
+        T=T,
+        R=R,
+        shock_std_dict=shock_std_dict,
+        shock_cov_matrix=shock_cov_matrix,
+        shock_std=shock_std,
+        solve_model_kwargs=solve_model_kwargs,
+    )
     epsilons = _draw_shocks(
         model=model,
         n_simulations=n_simulations,

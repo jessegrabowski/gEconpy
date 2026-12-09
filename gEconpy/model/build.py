@@ -27,7 +27,7 @@ from gEconpy.model.steady_state.sympy_engine import (
     system_to_steady_state,
 )
 from gEconpy.model.timing import natural_sort_key
-from gEconpy.parser.ast import GCNModel, SymbolDeclaration
+from gEconpy.parser.ast import GCNDistribution, GCNModel, SymbolDeclaration
 from gEconpy.parser.errors import GCNErrorCollection, GCNParseError
 from gEconpy.parser.formatting import ErrorFormatter
 from gEconpy.parser.loader import load_gcn_file
@@ -134,10 +134,10 @@ def model_from_gcn(
         ss_definitions=primitives.ss_definitions,
         ss_solver_calls=primitives.ss_solver_calls,
         param_dict=primitives.param_dict,
-        hyper_param_dict=primitives.hyper_param_dict,
         deterministic_dict=primitives.deterministic_dict,
         calib_dict=primitives.calib_dict,
-        priors=(primitives.param_priors, primitives.shock_priors),
+        param_priors=primitives.param_priors,
+        shock_declarations=primitives.shock_declarations,
         symbols=_key_declarations_by_symbol(primitives),
         equation_ids=primitives.equation_ids,
         equation_labels=primitives.equation_labels,
@@ -332,8 +332,7 @@ def statespace_from_gcn(
         equations=primitives.equations,
         param_dict=primitives.param_dict,
         param_priors=primitives.param_priors,
-        hyper_param_dict=primitives.hyper_param_dict,
-        shock_priors=primitives.shock_priors,
+        shock_declarations=primitives.shock_declarations,
         parameter_mapping=parameter_mapping,
         steady_state_mapping=steady_state_mapping,
         linearized_system=[A, B, C, D],
@@ -356,7 +355,7 @@ def build_report(
     variables: list[TimeAwareSymbol],
     shocks: list[TimeAwareSymbol],
     param_priors: SymbolDictionary,
-    shock_priors: SymbolDictionary,
+    shock_declarations: dict[str, GCNDistribution],
     reduced_vars: list[TimeAwareSymbol] | None,
     reduced_params: list[sp.Symbol] | None,
     singletons: list[TimeAwareSymbol] | None,
@@ -380,8 +379,8 @@ def build_report(
         Exogenous shocks.
     param_priors : SymbolDictionary
         Parameter priors.
-    shock_priors : SymbolDictionary
-        Shock priors.
+    shock_declarations : dict of str to GCNDistribution
+        Distribution declaration of each declared shock, keyed by shock name.
     reduced_vars : list of TimeAwareSymbol or None
         Variables eliminated by the ``tryreduce`` block.
     reduced_params : list of sympy Symbol or None
@@ -402,7 +401,7 @@ def build_report(
     n_calib = len(calib_dict)
     n_params = len(param_dict) + n_calib
     n_param_priors = len(param_priors)
-    n_shock_priors = len(shock_priors)
+    n_declared_shocks = len(shock_declarations)
 
     report = "Model Building Complete.\nFound:\n"
     report += f"\t{n_eq} {_pluralize('equation', n_eq)}\n"
@@ -417,7 +416,7 @@ def build_report(
         report += "\t\t\t" + ", ".join([x.name for x in singletons]) + "\n"
 
     report += f"\t{n_shock} stochastic {_pluralize('shock', n_shock)}\n"
-    report += f"\t\t {n_shock_priors} / {n_shock} {_pluralize('has', n_shock_priors)} a defined prior.\n"
+    report += f"\t\t {n_declared_shocks} / {n_shock} {_pluralize('has', n_declared_shocks)} a declared distribution.\n"
 
     report += f"\t{n_params} {_pluralize('parameter', n_params)}\n"
     if reduced_params:
@@ -568,41 +567,6 @@ def check_for_extra_params(
         warnings.warn(ExtraParameterWarning(extras), stacklevel=2)
 
 
-def split_out_hyper_params(
-    param_dict: SymbolDictionary,
-    shock_prior: SymbolDictionary,
-) -> tuple[SymbolDictionary, SymbolDictionary]:
-    """
-    Move the hyper-parameters of the shock priors out of the parameter dictionary.
-
-    A hyper-parameter is a parameter that defines a shock prior, such as the standard deviation of an AR(1) shock.
-
-    Parameters
-    ----------
-    param_dict : SymbolDictionary
-        Initial parameter values.
-    shock_prior : SymbolDictionary
-        Shock priors, keyed by shock name.
-
-    Returns
-    -------
-    param_dict : SymbolDictionary
-        Parameter values with the hyper-parameters removed.
-    hyper_param_dict : SymbolDictionary
-        The hyper-parameters and their values.
-    """
-    free_params = param_dict.copy()
-    hyper_param_dict = SymbolDictionary()
-
-    hyper_param_names = [name for dist in shock_prior.values() for name in dist.param_name_to_hyper_name.values()]
-    for name in hyper_param_names:
-        if name in free_params:
-            del free_params[name]
-            hyper_param_dict[name] = param_dict[name]
-
-    return free_params, hyper_param_dict
-
-
 @dataclass(frozen=True)
 class _ModelPrimitives:
     variables: list[TimeAwareSymbol]
@@ -614,11 +578,10 @@ class _ModelPrimitives:
     ss_definitions: dict[sp.Expr, sp.Expr]
     ss_solver_calls: dict[TimeAwareSymbol, SteadyStateSolve]
     param_dict: SymbolDictionary
-    hyper_param_dict: SymbolDictionary
     deterministic_dict: SymbolDictionary
     calib_dict: SymbolDictionary
     param_priors: SymbolDictionary
-    shock_priors: SymbolDictionary
+    shock_declarations: dict[str, GCNDistribution]
     options: dict
     symbols: dict[str, SymbolDeclaration]
     equation_ids: list[str]
@@ -680,12 +643,10 @@ def _derive_model_primitives(
     )
 
     shock_names = {shock.base_name for shock in parsed.shocks}
-    param_priors, shock_priors = _split_distributions(
-        distributions=parsed.distributions,
-        shock_distributions=parsed.shock_distributions,
-        shock_names=shock_names,
+    param_priors = SymbolDictionary(
+        {name: dist for name, dist in parsed.distributions.items() if name not in shock_names}
     )
-    param_dict, hyper_param_dict = split_out_hyper_params(parsed.param_dict, shock_priors)
+    param_dict = parsed.param_dict
 
     ss_solution_dict = simplify_provided_ss_equations(parsed.ss_solution_dict, variables)
     # Evaluating Eq computes lhs - rhs, which re-evaluates the unevaluated steady-state trees at exponential cost.
@@ -731,7 +692,7 @@ def _derive_model_primitives(
             variables=variables,
             shocks=shocks,
             param_priors=param_priors,
-            shock_priors=shock_priors,
+            shock_declarations=parsed.shock_declarations,
             reduced_vars=reduced_vars,
             reduced_params=reduced_params,
             singletons=singletons,
@@ -749,11 +710,10 @@ def _derive_model_primitives(
         ss_definitions=parsed.ss_definitions,
         ss_solver_calls=parsed.ss_solver_calls,
         param_dict=param_dict,
-        hyper_param_dict=hyper_param_dict,
         deterministic_dict=deterministic_dict,
         calib_dict=parsed.calib_dict,
         param_priors=param_priors,
-        shock_priors=shock_priors,
+        shock_declarations=parsed.shock_declarations,
         options=parsed.options,
         symbols=parsed.symbols,
         equation_ids=equation_ids,
@@ -785,7 +745,6 @@ def _key_declarations_by_symbol(primitives: "_ModelPrimitives") -> SymbolDiction
             symbol.name: symbol
             for store in (
                 primitives.param_dict,
-                primitives.hyper_param_dict,
                 primitives.deterministic_dict,
                 primitives.calib_dict,
             )
@@ -932,25 +891,6 @@ def _resolve_deterministic_params(
         del resolved[param]
 
     return resolved.to_string(), reduced_params
-
-
-def _split_distributions(
-    distributions: SymbolDictionary,
-    shock_distributions: SymbolDictionary,
-    shock_names: set[str],
-) -> tuple[SymbolDictionary, SymbolDictionary]:
-    """Partition the parsed distributions into parameter priors and shock priors."""
-    shock_priors = SymbolDictionary(shock_distributions)
-    shock_hyper_param_names = {
-        name for dist in shock_priors.values() for name in dist.param_name_to_hyper_name.values()
-    }
-
-    param_priors = SymbolDictionary()
-    for name, dist in distributions.items():
-        if name not in shock_names and name not in shock_hyper_param_names:
-            param_priors[name] = dist
-
-    return param_priors, shock_priors
 
 
 def _collect_distribution_atoms(

@@ -467,6 +467,40 @@ class ErrorCode(Enum):
         ),
     )
 
+    E107 = ErrorInfo(
+        title="Shock distribution names an unknown parameter",
+        explanation=(
+            "Every name in a shock distribution's arguments must be a parameter given a value in a calibration block."
+        ),
+        common_causes=(
+            "A typo in the parameter name",
+            "A parameter defined by a calibrating equation or an expression of other parameters",
+        ),
+        fixes=("Calibrate the parameter with a value, as in 'sigma_A = 0.01;'",),
+    )
+
+    E108 = ErrorInfo(
+        title="Initial value on a shock declaration",
+        explanation=(
+            "'= value' gives a parameter its default value. A shock is drawn from its distribution, so it takes no "
+            "value."
+        ),
+        common_causes=("Copying a calibration prior such as 'sigma_A ~ HalfNormal(sigma=1) = 0.01' into the shocks",),
+        fixes=(
+            "Delete '= value' from the shock declaration, and give the value to a parameter the distribution names",
+        ),
+    )
+
+    E109 = ErrorInfo(
+        title="Nonzero mean on a shock declaration",
+        explanation=(
+            "A shock is a deviation from the steady state, so its distribution has mean zero. A shifted mean belongs "
+            "in the model equations."
+        ),
+        common_causes=("Writing the mean of the shocked variable into the shock's distribution",),
+        fixes=("Write 'mu=0' or leave 'mu' out, and add the shift to the equation the shock enters",),
+    )
+
     W001 = ErrorInfo(
         title="Unused parameter",
         explanation="A parameter is calibrated but never used in any equation.",

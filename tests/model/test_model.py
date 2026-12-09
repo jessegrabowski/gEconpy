@@ -126,6 +126,23 @@ def test_deterministic_model_parameters():
     assert model.parameters(**params) == params
 
 
+def test_a_shock_standard_deviation_is_a_parameter_with_its_prior():
+    """``rbc_linearized`` writes ``epsilon_A[] ~ Normal(mu=0, sigma=sigma_A)`` and gives ``sigma_A`` a prior."""
+    model = load_and_cache_model("rbc_linearized.gcn")
+
+    assert model.parameters()["sigma_A"] == 0.01
+    assert model.parameters(sigma_A=0.02)["sigma_A"] == 0.02
+    assert "sigma_A" in model.param_priors
+
+
+def test_shock_covariance_follows_the_declared_standard_deviation():
+    model = load_and_cache_model("rbc_linearized.gcn")
+
+    assert_allclose(model.shock_cov_matrix(), [[0.01**2]])
+    assert_allclose(model.shock_cov_matrix(sigma_A=0.02), [[0.02**2]])
+    assert model.default_shock_stds == pytest.approx({"epsilon_A": 0.01})
+
+
 def test_unknown_parameter_update_raises():
     model = load_and_cache_model("one_block_1_ss.gcn")
 
@@ -1145,7 +1162,11 @@ def test_summarize_perturbation_solution():
 @pytest.mark.parametrize(
     "shock_kwargs, expected_msg",
     [
-        ({}, "Exactly one of shock_std_dict, shock_cov_matrix, or shock_std should be provided. You passed 0."),
+        (
+            {},
+            "Pass one of shock_std_dict, shock_cov_matrix, or shock_std, or declare a distribution for every shock. "
+            "These shocks have none: epsilon_R, epsilon_Y, epsilon_pi, epsilon_preference",
+        ),
         (
             {"shock_cov_matrix": np.eye(1), "shock_std": 0.1},
             "Exactly one of shock_std_dict, shock_cov_matrix, or shock_std should be provided. You passed 2.",
@@ -1181,6 +1202,38 @@ def test_validate_shock_options(shock_kwargs, expected_msg):
 
     with pytest.raises(ValueError, match=re.escape(expected_msg)):
         stationary_covariance_matrix(model, **shock_kwargs)
+
+
+def test_moments_and_simulations_default_to_the_declared_shock_covariance():
+    """``rbc_linearized`` declares ``epsilon_A[] ~ Normal(mu=0, sigma=sigma_A)`` with ``sigma_A = 0.01``."""
+    model = load_and_cache_model("rbc_linearized.gcn")
+
+    assert_allclose(
+        stationary_covariance_matrix(model, verbose=False),
+        stationary_covariance_matrix(model, shock_std=0.01, verbose=False),
+    )
+    assert_allclose(
+        stationary_covariance_matrix(model, sigma_A=0.02, verbose=False),
+        stationary_covariance_matrix(model, shock_std=0.02, verbose=False),
+    )
+    assert_allclose(
+        simulate(model, random_seed=1, verbose=False),
+        simulate(model, shock_std=0.01, random_seed=1, verbose=False),
+    )
+
+    solution = model.solve_model(sigma_A=0.02, return_matrices=False, verbose=False)
+    with pytest.raises(ValueError, match="A given solution carries no parameter values"):
+        stationary_covariance_matrix(model, solution=solution, verbose=False)
+
+
+def test_a_second_order_simulation_defaults_to_the_declared_shock_covariance():
+    """``one_block_1_dist`` declares ``epsilon[] ~ Normal(mu=0, sigma=sigma_epsilon)`` with ``sigma_epsilon = 0.01``."""
+    model = load_and_cache_model("one_block_1_dist.gcn")
+
+    assert_allclose(
+        simulate(model, order=2, simulation_length=20, random_seed=1, verbose=False),
+        simulate(model, order=2, simulation_length=20, shock_std=0.01, random_seed=1, verbose=False),
+    )
 
 
 def test_build_Q_matrix(rng):

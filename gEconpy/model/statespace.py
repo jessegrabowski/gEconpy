@@ -43,15 +43,16 @@ from pymc_extras.statespace.utils.constants import (
 )
 from pytensor.assumptions import assume
 from pytensor.graph.replace import graph_replace
+from pytensor.graph.traversal import explicit_graph_inputs
 from sympytensor import as_tensor
 
 from gEconpy.classes.containers import SymbolDictionary
-from gEconpy.classes.distributions import CompositeDistribution
 from gEconpy.classes.time_aware_symbol import TimeAwareSymbol
 from gEconpy.model.perturbation import CompositionDerivatives, DROrder, _log_linear_treatment, check_bk_condition_pt
 from gEconpy.model.pruning import pruned_second_order_path, pruned_second_order_system
+from gEconpy.model.shocks import shock_distribution, shock_variance
 from gEconpy.model.tables import group_dataset
-from gEconpy.parser.ast import variable_key
+from gEconpy.parser.ast import GCNDistribution, variable_key
 from gEconpy.parser.grammar.expressions import parse_expression
 from gEconpy.parser.transform.to_sympy import ast_to_sympy
 from gEconpy.pytensorf.block import block
@@ -94,12 +95,10 @@ class DSGEStateSpace(PyMCStateSpace):
         Equations in the model.
     param_dict : dict mapping str to float
         Default parameter values, as defined in the model file.
-    hyper_param_dict : dict mapping str to float
-        Default hyperparameter values, as defined in the model file.
     param_priors : SymbolDictionary
         Preliz parameter priors, keyed by parameter name.
-    shock_priors : SymbolDictionary
-        Preliz shock priors, keyed by shock name.
+    shock_declarations : dict of str to GCNDistribution
+        Distribution declaration of each declared shock, keyed by shock name.
     parameter_mapping : dict mapping TensorVariable to TensorVariable
         Symbolic function mapping input parameters to the full vector of parameters, including deterministic
         parameters.
@@ -144,9 +143,8 @@ class DSGEStateSpace(PyMCStateSpace):
         shocks: list[TimeAwareSymbol],
         equations: list[sp.Expr],
         param_dict: dict[str, float],
-        hyper_param_dict: dict[str, float],
         param_priors: SymbolDictionary[str, Distribution],
-        shock_priors: SymbolDictionary[str, CompositeDistribution],
+        shock_declarations: dict[str, GCNDistribution],
         parameter_mapping: dict[pt.TensorVariable, pt.TensorVariable],
         steady_state_mapping: dict[pt.TensorVariable, pt.TensorVariable],
         linearized_system: list[pt.TensorVariable],
@@ -164,9 +162,8 @@ class DSGEStateSpace(PyMCStateSpace):
         self.equations = equations
         self.shocks = shocks
         self.param_priors = param_priors
-        self.shock_priors = shock_priors
+        self.shock_declarations = shock_declarations
         self.param_dict = param_dict
-        self.hyper_param_dict = hyper_param_dict
 
         self.parameter_mapping = parameter_mapping
         self.steady_state_mapping = steady_state_mapping
@@ -297,14 +294,16 @@ class DSGEStateSpace(PyMCStateSpace):
 
         # AssumptionFeature tags ``pt.diag(stack(...))`` as diagonal and propagates symmetric/PSD through the
         # congruence R Q R', so the compiled logp and its gradient can use Cholesky-based solves.
-        sigmas = [self.make_and_register_variable(self._shock_sd_name(shock), shape=()) for shock in self.shocks]
-        return pt.diag(pt.stack([s**2 for s in sigmas]))
+        parameters = {variable.name: variable for variable in self.input_parameters}
+        shock_cov = pt.diag(pt.stack([self._shock_variance(shock, parameters) for shock in self.shocks]))
+        return graph_replace(shock_cov, self._constant_replacements(), strict=False)
 
-    def _shock_sd_name(self, shock: TimeAwareSymbol) -> str:
-        """Return the name the GCN file gives a shock's standard deviation, or ``sigma_<shock>`` when it gives none."""
-        shock_prior = self.shock_priors.get(shock.base_name)
-        declared = None if shock_prior is None else shock_prior.param_name_to_hyper_name.get("sigma")
-        return declared or f"sigma_{shock.base_name}"
+    def _shock_variance(self, shock: TimeAwareSymbol, parameters: dict[str, pt.TensorVariable]) -> pt.TensorVariable:
+        """Return a shock's variance from its declared distribution, or from a registered ``sigma_<shock>``."""
+        declaration = self.shock_declarations.get(shock.base_name)
+        if declaration is None:
+            return self.make_and_register_variable(f"sigma_{shock.base_name}", shape=()) ** 2
+        return shock_variance(shock_distribution(declaration, parameters))
 
     def _selector_columns(self, name: str) -> tuple[list[int], float]:
         """
@@ -471,7 +470,7 @@ class DSGEStateSpace(PyMCStateSpace):
         expression = ast_to_sympy(ast, assumptions=assumptions)
 
         var_names = {v.base_name for v in self.variables}
-        param_names = set(self.param_dict) | set(self.hyper_param_dict)
+        param_names = set(self.param_dict)
 
         for symbol in expression.free_symbols:
             if not isinstance(symbol, TimeAwareSymbol):
@@ -1217,6 +1216,12 @@ class DSGEStateSpace(PyMCStateSpace):
                 )
             obs_equations[obs_name] = self._obs_eq_to_pytensor(intercept_sym, coeffs_sym)
 
+        # Building each declared shock variance raises for a family without one, also before any setting changes.
+        if not full_shock_covariance:
+            parameters = {variable.name: variable for variable in self.input_parameters}
+            for declaration in self.shock_declarations.values():
+                shock_variance(shock_distribution(declaration, parameters))
+
         self._obs_state_names = observed_states
         self.error_states = measurement_error
         self.constant_parameters = constant_params
@@ -1266,11 +1271,10 @@ class DSGEStateSpace(PyMCStateSpace):
             verbose=verbose,
         )
 
-        for variable in self.input_parameters:
-            if variable.name not in constant_params:
-                self._tensor_variable_info = self._tensor_variable_info.add(
-                    SymbolicVariable(name=variable.name, symbolic_variable=variable)
-                )
+        for variable in self._estimated_input_parameters():
+            self._tensor_variable_info = self._tensor_variable_info.add(
+                SymbolicVariable(name=variable.name, symbolic_variable=variable)
+            )
 
     @staticmethod
     def _validate_temporal_aggregation(
@@ -1316,12 +1320,10 @@ class DSGEStateSpace(PyMCStateSpace):
         Returns
         -------
         parameters : tuple of Parameter
-            Non-constant model parameters, followed by the shock covariance parameters and any measurement error
-            parameters.
+            Non-constant model parameters, followed by the shock covariance or the standard deviation of each shock
+            without a declared distribution, and any measurement error parameters.
         """
-        parameters = [
-            Parameter(name=x.name, shape=()) for x in self.input_parameters if x.name not in self.constant_parameters
-        ]
+        parameters = [Parameter(name=x.name, shape=()) for x in self._estimated_input_parameters()]
 
         if self.full_covariance:
             parameters += [
@@ -1334,7 +1336,9 @@ class DSGEStateSpace(PyMCStateSpace):
             ]
         else:
             parameters += [
-                Parameter(name=self._shock_sd_name(shock), shape=(), constraints="Positive") for shock in self.shocks
+                Parameter(name=f"sigma_{shock.base_name}", shape=(), constraints="Positive")
+                for shock in self.shocks
+                if shock.base_name not in self.shock_declarations
             ]
 
         if self.measurement_error:
@@ -1343,6 +1347,30 @@ class DSGEStateSpace(PyMCStateSpace):
             ]
 
         return tuple(parameters)
+
+    def _estimated_input_parameters(self) -> list[pt.TensorVariable]:
+        """Return the input parameters the PyMC model supplies, leaving out constants and unread parameters."""
+        # A free covariance replaces the declared one, so a parameter only the declarations use is no longer an input.
+        unread = self._shock_only_parameter_names() if self.full_covariance else set()
+        excluded = set(self.constant_parameters) | unread
+        return [variable for variable in self.input_parameters if variable.name not in excluded]
+
+    def _shock_only_parameter_names(self) -> set[str]:
+        """Return the parameters that shock declarations name and that no other model graph reads."""
+        declared = {
+            value
+            for declaration in self.shock_declarations.values()
+            for value in declaration.dist_kwargs.values()
+            if isinstance(value, str)
+        }
+        graphs = [*self.linearized_system, *self.steady_state_mapping.values()]
+        graphs += [
+            graph for intercept, coeffs in self._obs_equations.values() for graph in (intercept, *coeffs.values())
+        ]
+        if self._second_order_derivatives is not None:
+            graphs.append(self._second_order_derivatives.hessian)
+        read_elsewhere = {variable.name for variable in explicit_graph_inputs(graphs)}
+        return declared - read_elsewhere
 
     def set_shocks(self) -> tuple[Shock, ...]:
         """
@@ -2367,7 +2395,8 @@ class DSGEStateSpace(PyMCStateSpace):
         Parameters
         ----------
         exclude_priors : list of str, optional
-            Names of priors to skip. Constant parameters are always skipped. Defaults to none.
+            Names of priors to skip. Constant parameters are always skipped, and so are parameters only the shock
+            declarations use when the shock covariance is a free matrix. Defaults to none.
 
         Examples
         --------
@@ -2392,17 +2421,14 @@ class DSGEStateSpace(PyMCStateSpace):
             exclude_priors = []
 
         skip = set(exclude_priors) | set(self.constant_parameters)
+        if self.full_covariance:
+            skip |= self._shock_only_parameter_names()
 
         with pm.modelcontext(None):
             for prior, dist in self.param_priors.items():
                 if prior in skip:
                     continue
                 dist.to_pymc(name=prior)
-
-            for prior, dist in self.shock_priors.items():
-                if prior in skip:
-                    continue
-                dist.to_pymc()
 
 
 def data_from_prior(
